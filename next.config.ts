@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  /* Azure SWA hybrid: ship only traced server deps (250 MB function limit) */
+  output: "standalone",
 
   /* config options here */
   typescript: {
