@@ -206,3 +206,48 @@ The Java side independently orders its asset pool (reads outrank prepares,
 `?ss_p=hi` hint available) — wiring that hint into desktop URLs was rejected
 because the cache-key mismatch would defeat the preloading it was meant to
 improve.
+
+## 16. Thumbnails are raster snapshots from ONE capture frame — not a live iframe each
+
+Decision: a slide thumbnail is an `<img>` showing a 480×270 WebP produced by
+`src/lib/stagesmith/thumbnails.ts`. One hidden stage-runtime frame
+(`/runtime?f=thumbcap&thumb=1`, kept inside the viewport at 2 % scale so
+Chromium does not pause its rAF) renders slides one at a time in static
+mode, rasterises its own DOM with `html-to-image` (lazily imported from
+`/api/vendor/html-to-image.js` — ordinary frames never load it) and posts
+the blob back. Captures are keyed by content (deck, slide, mode, theme-CSS
+hash, OUTPUT hash of each module layer, image source + URL), cached in a
+bounded memory LRU (40 MB / 600 entries, on-screen entries pinned, object
+URLs revoked on eviction) and in IndexedDB (`chasse-thumbs`, ≤1500 entries,
+pruned oldest-first). A per-slide `latest` index stamps the last picture
+with everything the key depends on except module output; a stamp match on
+mount shows the picture with no compile at all, a mismatch shows it as stale
+while the fresh one is produced. The frame is disposed after 45 s idle.
+`LiveThumb` falls back to the previous live `StageFrame` only when a capture
+cannot be produced (runtime boot failure / capture timeout, twice).
+
+Why: every thumbnail used to be a full sandboxed iframe — its own document,
+React tree, module imports and renderer memory — and the filmstrip kept
+every one that had ever scrolled into view. A 26-slide deck therefore held
+up to 27 live runtimes while editing, the library one per deck card, the
+Present overview one per row; every deck open recompiled and re-imported
+all of them. The expensive part of a thumbnail is producing the picture
+once; showing it costs nothing. Rasterising inside the sandbox (rather than
+a server or Java renderer) keeps one implementation for web and desktop
+mode, needs no new bridge command, writes nothing into deck folders and
+works on hosted deployments. Captures are content-keyed so typing in one
+slide never re-captures the other 25, and the shared compile cache means the
+preview and the thumbnail compile a slide once.
+
+Also bounded in the same pass: the compiled-module cache in `client.ts`
+(LRU, 240 entries / 48 M chars — it only ever evicted on a version change of
+the same deck), the browser-deck asset-map cache (last 3 decks — each map is
+every asset as base64) and the preloader's decoded-data-URL memo (hashes
+instead of the data URLs themselves).
+
+Measured with `scripts/thumb-measure.mjs` (26-slide `perf-large` deck,
+headless Chrome, same machine, baseline = commit c336e67 on webpack dev,
+after = this change on Turbopack dev; see the table in the PR/commit text or
+re-run the script for current numbers):
+
+MEASUREMENTS_PLACEHOLDER

@@ -7,6 +7,7 @@ const ALLOWED = new Set([
   "react-jsx-runtime.js",
   "stagesmith.js",
   "lucide-react.js",
+  "html-to-image.js",
 ]);
 
 const JS_TYPE = "application/javascript; charset=utf-8";

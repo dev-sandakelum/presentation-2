@@ -220,6 +220,46 @@ export interface ModuleInfo {
 }
 
 const moduleCache = new Map<string, ModuleInfo>();
+/** The compiled-module cache is BOUNDED (LRU): a compiled slide is tens to
+ *  hundreds of KB of ESM text, and every live edit, deck switch and version
+ *  bump used to add a new entry while nothing but a version change for the
+ *  SAME deck ever removed one. Hits refresh insertion order; inserts evict
+ *  the oldest entries past either limit. */
+const MODULE_CACHE_MAX_ENTRIES = 240;
+const MODULE_CACHE_MAX_CHARS = 48 * 1024 * 1024; // ≈96 MB of UTF-16 at most
+let moduleCacheChars = 0;
+
+function moduleCacheGet(key: string): ModuleInfo | undefined {
+  const hit = moduleCache.get(key);
+  if (!hit) return undefined;
+  moduleCache.delete(key);
+  moduleCache.set(key, hit); // LRU refresh
+  return hit;
+}
+
+function moduleCacheDelete(key: string): void {
+  const old = moduleCache.get(key);
+  if (!old) return;
+  moduleCache.delete(key);
+  moduleCacheChars -= old.code?.length ?? 0;
+}
+
+function moduleCacheSet(key: string, info: ModuleInfo): void {
+  moduleCacheDelete(key);
+  moduleCache.set(key, info);
+  moduleCacheChars += info.code?.length ?? 0;
+  for (const k of moduleCache.keys()) {
+    if (moduleCache.size <= MODULE_CACHE_MAX_ENTRIES && moduleCacheChars <= MODULE_CACHE_MAX_CHARS) break;
+    if (k === key) continue;
+    moduleCacheDelete(k);
+  }
+}
+
+/** diagnostics (memory measurements) */
+export function moduleCacheStats(): { entries: number; chars: number } {
+  return { entries: moduleCache.size, chars: moduleCacheChars };
+}
+
 /** tracks the last-seen version per deckId — when it changes, stale entries
  *  for that deck are evicted so a reopened deck never serves old compiled
  *  modules from a previous session version. */
@@ -312,7 +352,7 @@ export function resolveModule(deckId: string, path: string, version: string | nu
   const lastVersion = deckVersionSeen.get(deckId);
   if (lastVersion !== undefined && lastVersion !== version) {
     for (const k of [...moduleCache.keys()]) {
-      if (k.startsWith(`${deckId}:`)) moduleCache.delete(k);
+      if (k.startsWith(`${deckId}:`)) moduleCacheDelete(k);
     }
   }
   deckVersionSeen.set(deckId, version);
@@ -320,12 +360,12 @@ export function resolveModule(deckId: string, path: string, version: string | nu
   const overrides = liveCompileOverrides.get(deckId) ?? {};
   const overrideHash = liveOverrideKey(overrides);
   const key = `${deckId}:${path}:${version}:${overrideHash}`;
-  const hit = moduleCache.get(key);
+  const hit = moduleCacheGet(key);
   if (hit && !force) return Promise.resolve(hit);
   const pending = inflightModules.get(key);
   if (pending && !force) return pending;
   if (force) {
-    moduleCache.delete(key);
+    moduleCacheDelete(key);
     inflightModules.delete(key);
     const queuedIndex = moduleQueue.findIndex((job) => job.key === key);
     if (queuedIndex >= 0) moduleQueue.splice(queuedIndex, 1)[0].cancel();
@@ -364,7 +404,7 @@ export function resolveModule(deckId: string, path: string, version: string | nu
           ? { url: null, code: data.js ?? "", ver: data.ver ?? "", steps: data.steps || 1, error: null }
           : { url: null, code: null, ver: "err", steps: 1, error: data.error || "Compile failed" };
       }
-      if (!info.error) moduleCache.set(key, info);
+      if (!info.error) moduleCacheSet(key, info);
         return info;
       } catch (e) {
         throw new LoadFailure((e as Error).message || String(e));

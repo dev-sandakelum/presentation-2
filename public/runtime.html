@@ -10,7 +10,8 @@
     "react/jsx-runtime": "/api/vendor/react-jsx-runtime.js?v=__V__",
     "react-dom/client": "/api/vendor/react-dom.js?v=__V__",
     "stagesmith": "/api/vendor/stagesmith.js?v=__V__",
-    "lucide-react": "/api/vendor/lucide-react.js?v=__V__"
+    "lucide-react": "/api/vendor/lucide-react.js?v=__V__",
+    "html-to-image": "/api/vendor/html-to-image.js?v=__V__"
   }
 }
 </script>
@@ -908,12 +909,113 @@ async function applyConfig(next) {
   }
 }
 
+/* ---------------- thumbnail capture (raster snapshots) ----------------
+   The parent keeps ONE hidden capture frame per page and asks it, slide by
+   slide, for a raster snapshot of the composed stage. The snapshot replaces
+   the live sandboxed iframe every thumbnail used to be (filmstrip, library
+   cover, Present overview) — an <img> costs nothing to keep around, a live
+   iframe costs a document, a React tree and a renderer slice each.
+
+   Protocol: parent posts a render config (static, nonce'd), waits for
+   `rendered`, then posts { type:"capture", captureId, width, height,
+   format, quality }. We wait until the stage is actually paintable (fonts,
+   every <img>, one committed frame), rasterise the stage DOM through
+   html-to-image (SVG foreignObject → canvas, lazily imported — ordinary
+   frames never load it) and answer { type:"captured", captureId, blob }
+   or { type:"capture-failed", captureId, message }. Failures are the
+   parent's cue to fall back to a live frame for that slide. */
+
+let captureLib = null;                       // Promise<module> — lazy import
+let fontEmbed = { css: null, value: null };  // the (big) inlined-font CSS, once per theme
+
+function loadCaptureLib() {
+  if (!captureLib) {
+    captureLib = import("html-to-image").catch((e) => {
+      captureLib = null; // allow a retry on the next request
+      throw e;
+    });
+  }
+  return captureLib;
+}
+
+/** fonts loaded + every <img> inside #root settled + one committed frame.
+ *  Bounded: a hung image must not hang the capture queue. */
+async function stagePaintable(capMs) {
+  const deadline = Date.now() + capMs;
+  const remaining = () => Math.max(0, deadline - Date.now());
+  const withCap = (p) => Promise.race([p, new Promise((res) => setTimeout(res, remaining()))]);
+  try { if (document.fonts && document.fonts.ready) await withCap(document.fonts.ready); } catch (e) {}
+  const imgs = Array.from(rootEl.querySelectorAll("img"));
+  await withCap(Promise.all(imgs.map((img) => {
+    if (img.complete) return img.decode ? img.decode().catch(() => {}) : null;
+    return new Promise((res) => {
+      img.addEventListener("load", () => (img.decode ? img.decode().then(res, res) : res()), { once: true });
+      img.addEventListener("error", res, { once: true });
+    });
+  })));
+  await withCap(nextPaint());
+}
+
+async function captureStage(req) {
+  const lib = await loadCaptureLib();
+  await stagePaintable(5000);
+  const css = cfg ? (cfg.css || "") : "";
+  if (fontEmbed.css !== css) {
+    // Google-font @imports are fetched and inlined ONCE per theme CSS, then
+    // reused by every capture in this frame (it is the expensive part).
+    let value = "";
+    try { value = await lib.getFontEmbedCSS(rootEl, { preferredFontFormat: "woff2" }); } catch (e) { value = ""; }
+    fontEmbed = { css, value };
+  }
+  const canvas = await lib.toCanvas(rootEl, {
+    width: 1280,
+    height: 720,
+    canvasWidth: req.width,
+    canvasHeight: req.height,
+    pixelRatio: 1,
+    skipAutoScale: true,
+    fontEmbedCSS: fontEmbed.value,
+    includeQueryParams: true,
+    // the stage is scaled by the parent for display — the snapshot wants
+    // the unscaled 1280×720 layout
+    style: { transform: "none" },
+    filter: (node) => !(node && node.id === "errcard"),
+  });
+  const blob = await new Promise((res, rej) => {
+    try {
+      canvas.toBlob((b) => (b ? res(b) : rej(new Error("toBlob returned null"))), req.format || "image/webp", req.quality == null ? 0.82 : req.quality);
+    } catch (e) { rej(e); }
+  });
+  // release the canvas backing store right away (bounded memory)
+  canvas.width = 0; canvas.height = 0;
+  return blob;
+}
+
+let captureBusy = false;
+async function handleCapture(req) {
+  if (captureBusy) { post({ type: "capture-failed", captureId: req.captureId, message: "capture busy" }); return; }
+  captureBusy = true;
+  try {
+    const blob = await captureStage(req);
+    try {
+      parent.postMessage({ type: "captured", captureId: req.captureId, frameId: cfg ? cfg.frameId : undefined, blob, width: req.width, height: req.height }, "*");
+    } catch (e) {
+      post({ type: "capture-failed", captureId: req.captureId, message: "postMessage: " + (e && e.message ? e.message : String(e)) });
+    }
+  } catch (e) {
+    post({ type: "capture-failed", captureId: req.captureId, message: e && e.message ? e.message : String(e) });
+  } finally {
+    captureBusy = false;
+  }
+}
+
 /* ---------------- messages from parent ---------------- */
 
 window.addEventListener("message", (ev) => {
   const m = ev.data;
   if (!m || typeof m !== "object") return;
   if (m.type === "render") applyConfig(m);
+  else if (m.type === "capture") handleCapture(m);
   else if (m.type === "set-step") {
     // during a transition the step belongs to the incoming slide — apply
     // it in applyChrome, after the store was reset for the new slide

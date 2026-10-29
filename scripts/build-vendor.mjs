@@ -50,6 +50,21 @@ async function main() {
   });
   console.log("✓ stagesmith.js");
 
+  // html-to-image — the thumbnail capture library the runtime imports
+  // lazily (only the hidden capture frame ever loads it). Self-contained:
+  // no React, no DOM framework — safe to bundle fully.
+  await build({
+    ...COMMON,
+    stdin: {
+      contents: `export * from "html-to-image";
+`,
+      resolveDir: root,
+      loader: "js",
+    },
+    outfile: path.join(outDir, "html-to-image.js"),
+  });
+  console.log("✓ html-to-image.js");
+
   if (!all) {
     console.log("done (--all to rebuild react/react-dom/lucide too)");
     return;

@@ -69,15 +69,31 @@ disk); Java `FsServiceTest` **21/21 PASS**.
 
 ## Thumbnails — verified
 
-- Live thumbnails are the same sandboxed StageFrame in static mode
-  (`LiveThumb.tsx`) — no server-side headless Chromium, works on hosted
-  deployments.
-- Lazy rendering with IntersectionObserver (library rows ~160 px root margin;
-  present-mode overview ~200 px).
-- Refresh after ANY change — module versions are part of the render config, so
-  edits, undo/redo, theme and bg changes repaint thumbs with nothing stored
-  server-side.
-- Verified in the web Chrome session (audit "web baseline").
+- Thumbnails are raster WebP snapshots (480×270) produced by
+  `src/lib/stagesmith/thumbnails.ts` and shown by `LiveThumb.tsx` as an
+  `<img>`. ONE hidden capture frame (the same sandboxed stage runtime,
+  `/runtime?f=thumbcap`) renders slides one at a time, rasterises its own DOM
+  with html-to-image and posts the blob back; it is disposed after 45 s idle.
+  Steady state: zero thumbnail iframes. No server-side headless Chromium,
+  works on hosted deployments.
+- Cache: memory LRU (40 MB / 600 entries, on-screen entries pinned, object
+  URLs revoked on eviction) + IndexedDB `chasse-thumbs` (≤1500 entries,
+  pruned oldest-first). Keys are content-derived (deck, slide, mode, theme
+  CSS hash, OUTPUT hash of every module layer, image source + URL) — a
+  change that does not alter the compiled output never re-captures.
+- A `latest` index per slide makes reopened decks and the library show their
+  pictures instantly (stamp match → no compile at all); a stale picture stays
+  on screen while a fresh one is produced, never a shimmer flash.
+- Priority: selected slide > visible > offscreen; visibility only steers
+  order (every slide gets a picture, the filmstrip no longer gates mounting
+  on scroll). Library cards still lazy-mount via IntersectionObserver.
+- Refresh after ANY change — edits, undo/redo, theme and bg changes re-key and
+  re-capture only the slides whose output changed.
+- Fallback: if a capture cannot be produced (runtime boot failure, capture
+  timeout twice) that slot renders the live StageFrame as before. Compile /
+  runtime errors keep the last good picture and raise the filmstrip badge.
+- Verified with `scripts/thumb-measure.mjs` (before/after numbers in
+  `about/decisions.md` §16).
 
 ## Present mode — verified
 

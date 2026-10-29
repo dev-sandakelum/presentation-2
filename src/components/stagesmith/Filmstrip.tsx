@@ -18,7 +18,6 @@ import { CSS } from "@dnd-kit/utilities";
 import { Copy, GripVertical, Moon, Plus, Sun, Trash2, TriangleAlert } from "lucide-react";
 import type { DeckJson, ThemeMode } from "@/lib/stagesmith/types";
 import { LiveThumb } from "./LiveThumb";
-import { useInView } from "./LibraryView";
 import { resolveCode } from "./StageFrame";
 import { isTransientLoadError } from "@/lib/stagesmith/client";
 import {
@@ -131,7 +130,7 @@ export const Filmstrip = memo(function Filmstrip(props: {
                 version={props.version}
                 compileVersion={props.compileVersion}
                 selected={s.id === selId}
-                loadPriority={Math.abs(i - Math.max(deck.slides.findIndex((entry) => entry.id === selId), 0)) <= 1 ? "normal" : "background"}
+                loadPriority={s.id === selId ? "selected" : Math.abs(i - Math.max(deck.slides.findIndex((entry) => entry.id === selId), 0)) <= 1 ? "normal" : "background"}
                 error={mergedError(s.id)}
                 onSelect={props.onSelect}
                 onDuplicate={props.onDuplicate}
@@ -196,7 +195,7 @@ const SortableThumb = memo(function SortableThumb(props: {
   version: string;
   compileVersion?: string;
   selected: boolean;
-  loadPriority: "normal" | "background";
+  loadPriority: "selected" | "normal" | "background";
   error?: string;
   onSelect: (id: string) => void;
   onDuplicate: (id: string) => void;
@@ -208,7 +207,6 @@ const SortableThumb = memo(function SortableThumb(props: {
 }) {
   const { entry, deckId, deck, index, selected, error } = props;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: entry.id });
-  const { ref, inView } = useInView<HTMLDivElement>();
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(entry.label);
 
@@ -234,31 +232,28 @@ const SortableThumb = memo(function SortableThumb(props: {
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
-            ref={ref}
             className={`ss-thumb-item ${selected ? "sel" : ""}`}
             onClick={onSelect}
             title={entry.label}
           >
             <div className="ss-thumb">
-              {inView ? (
-                <LiveThumb
-                  deckId={deckId}
-                  slideId={entry.id}
-                  slideTheme={entry.theme}
-                  deckDefaultMode={deck.settings.defaultMode}
-                  deckBg={deck.bg}
-                  deckOverlay={deck.overlay}
-                  slideBg={entry.bg}
-                  slideOverlay={entry.overlay}
-                  themeCss={props.themeCss}
-                  version={props.version}
-                  compileVersion={props.compileVersion}
-                  loadPriority={props.loadPriority}
-                  onError={(message) => props.onThumbError(entry.id, message)}
-                />
-              ) : (
-                <span className="ss-shimmer" aria-hidden />
-              )}
+              {/* raster thumbnail (an <img>) — cheap enough to mount for every
+                  slide; visibility only steers capture priority */}
+              <LiveThumb
+                deckId={deckId}
+                slideId={entry.id}
+                slideTheme={entry.theme}
+                deckDefaultMode={deck.settings.defaultMode}
+                deckBg={deck.bg}
+                deckOverlay={deck.overlay}
+                slideBg={entry.bg}
+                slideOverlay={entry.overlay}
+                themeCss={props.themeCss}
+                version={props.version}
+                compileVersion={props.compileVersion}
+                loadPriority={props.loadPriority}
+                onError={(message) => props.onThumbError(entry.id, message)}
+              />
               <span className="ss-thumb-num">{String(index + 1).padStart(2, "0")}</span>
               {error && (
                 <button

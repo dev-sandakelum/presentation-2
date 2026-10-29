@@ -232,6 +232,16 @@ refuse with `unavailable`, and `LibraryView` shows a compact
   directive only on the config that applies a resolved NEW slide.
 - Posts are held until the target modules resolve and the asset map is loaded,
   so a slide change posts ONE settled config (no blank intermediate frames).
+- Thumbnail capture (parent → runtime `capture {captureId,width,height,
+  format,quality}`, runtime → parent `captured {captureId, blob}` /
+  `capture-failed {captureId, message}`): only the single hidden capture
+  frame (`/runtime?f=thumbcap&thumb=1`) ever receives it. The runtime waits
+  until the stage is paintable (fonts, every `<img>`, one committed frame),
+  lazily imports `html-to-image` (import-map entry → `/api/vendor/
+  html-to-image.js`), inlines fonts once per theme CSS, rasterises `#root`
+  (SVG foreignObject → canvas → WebP blob) and posts the blob. See
+  `src/lib/stagesmith/thumbnails.ts` for the parent side (queue, keys,
+  caches) and `LiveThumb.tsx` for the `<img>` + live-frame fallback.
 
 ## Module resolution (client.ts `resolveModule`)
 

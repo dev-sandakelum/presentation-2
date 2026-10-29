@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, getAssetMap, resolveAssetUrl, resolveModule } from "@/lib/stagesmith/client";
+import { hashString } from "@/lib/stagesmith/hash";
 import type { DeckJson, FileRow, Source } from "@/lib/stagesmith/types";
 
 /**
@@ -143,12 +144,17 @@ interface Task {
 }
 
 /* data-URL images already decoded this session (browser-deck assets are big
- * base64 strings — decoding them twice is pure waste) */
+ * base64 strings — decoding them twice is pure waste). Keyed by a HASH of
+ * the URL: holding the data URLs themselves would pin megabytes of base64
+ * in memory after the deck's asset map was evicted. */
 const decodedDataUrls = new Set<string>();
 function rememberDecoded(url: string): void {
   if (!/^data:/i.test(url)) return;
   if (decodedDataUrls.size > 500) decodedDataUrls.clear();
-  decodedDataUrls.add(url);
+  decodedDataUrls.add(hashString(url));
+}
+function wasDecoded(url: string): boolean {
+  return /^data:/i.test(url) && decodedDataUrls.has(hashString(url));
 }
 
 /** createImageBitmap cannot decode SVG in Chromium — those take the img path */
@@ -193,7 +199,7 @@ function decodeViaImg(url: string, signal?: AbortSignal): Promise<void> {
  * Rejects with the failing URL's reason.
  */
 async function decodeImage(url: string, priority: "high" | "auto" = "auto", signal?: AbortSignal): Promise<void> {
-  if (/^data:/i.test(url) && decodedDataUrls.has(url)) return; // already decoded this session
+  if (wasDecoded(url)) return; // already decoded this session
   if (canUseBitmap(url)) {
     try {
       const res = await fetch(url, {

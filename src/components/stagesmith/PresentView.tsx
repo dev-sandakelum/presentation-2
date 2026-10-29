@@ -780,54 +780,31 @@ function OvItem(props: {
   onJump: () => void;
 }) {
   const { deckId, entry, index, defaultMode } = props;
-  const { ref, inView } = useInViewLite<HTMLButtonElement>();
   return (
-    <button ref={ref} className={`ss-ov-item ${props.current ? "cur" : ""}`} onClick={props.onJump}>
+    <button className={`ss-ov-item ${props.current ? "cur" : ""}`} onClick={props.onJump}>
       <span className="ss-ov-n">{String(index + 1).padStart(2, "0")}</span>
       <span>
         <div className="ss-ov-t">{entry.label}</div>
         <div className="ss-ov-k">{entry.bg ? "bg override" : entry.theme ? `theme ${entry.theme}` : "\u00A0"}</div>
       </span>
       <span className="ss-ov-thumb">
-        {inView ? (
-          <LiveThumb
-            deckId={deckId}
-            slideId={entry.id}
-            slideTheme={entry.theme}
-            deckDefaultMode={defaultMode}
-            deckBg={props.deckBg}
-            deckOverlay={props.deckOverlay}
-            slideBg={entry.bg}
-            slideOverlay={entry.overlay}
-            themeCss={props.themeCss}
-            version={props.version}
-          />
-        ) : (
-          <span className="ss-shimmer" aria-hidden />
-        )}
+        {/* raster thumbnail — visibility steers capture priority, the
+            overview never mounts a live frame per row */}
+        <LiveThumb
+          deckId={deckId}
+          slideId={entry.id}
+          slideTheme={entry.theme}
+          deckDefaultMode={defaultMode}
+          deckBg={props.deckBg}
+          deckOverlay={props.deckOverlay}
+          slideBg={entry.bg}
+          slideOverlay={entry.overlay}
+          themeCss={props.themeCss}
+          version={props.version}
+          loadPriority={props.current ? "selected" : "normal"}
+        />
       </span>
     </button>
   );
 }
 
-/** local lazy-mount observer (kept independent from the library one) */
-function useInViewLite<T extends HTMLElement>(rootMargin = "200px") {
-  const ref = useRef<T | null>(null);
-  const [inView, setInView] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const ro = new IntersectionObserver(
-      (entries) => {
-        if (entries[0].isIntersecting) {
-          setInView(true);
-          ro.disconnect();
-        }
-      },
-      { rootMargin },
-    );
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [rootMargin]);
-  return { ref, inView };
-}

@@ -8,7 +8,7 @@ async function vendorVer(): Promise<string> {
   if (cachedVer && Date.now() - cachedVer.at < 30_000) return cachedVer.ver;
   const dir = path.join(process.cwd(), "public", "vendor");
   let h = 0;
-  for (const f of ["react.js", "react-jsx-runtime.js", "react-dom.js", "stagesmith.js", "lucide-react.js"]) {
+  for (const f of ["react.js", "react-jsx-runtime.js", "react-dom.js", "stagesmith.js", "lucide-react.js", "html-to-image.js"]) {
     try {
       const st = await stat(path.join(dir, f));
       h = Math.max(h, Math.floor(st.mtimeMs));

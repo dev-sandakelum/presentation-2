@@ -25,6 +25,14 @@ preloads and Present mode.
 JCEF intercepts the virtual path before any network request. It streams bytes
 from the catalog-approved deck folder, supports GET/HEAD, byte ranges, ETag and
 Last-Modified, and sends `Cache-Control: no-cache` so replacements are visible.
+Every response (including 304 and errors) carries
+`Access-Control-Allow-Origin: *`, exactly like the web route `/api/assets`:
+the sandboxed stage runtime is an opaque-origin iframe, and the thumbnail
+capture inside it `fetch()`es deck images to inline them into the snapshot
+(a CORS read). The header exposes nothing new — the virtual path only exists
+inside the app's own window and every path is confined to an allowed deck
+folder. Desktop builds older than this header still work: the capture
+succeeds, only image layers are missing from the snapshot.
 The browser policy only needs same-origin `img-src 'self'`. No phone server
 state, network port, custom scheme, token URL or blob URL is part of the normal
 desktop path. Web/server mode continues to use `/api/assets/...`; browser-stored

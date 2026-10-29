@@ -1126,6 +1126,20 @@ export async function deleteCodeFile(deckId: string, path: string): Promise<void
 /* ------------------------------------------------------------------ */
 
 const assetMapCache = new Map<string, { sig: string; map: Record<string, string> }>();
+/** A browser deck's asset map is EVERY asset as a base64 data URL — easily
+ *  tens of MB for an image-heavy deck. Keep the maps of the last few decks
+ *  touched (library → deck → library → another deck), not of every deck
+ *  opened this session. */
+const ASSET_MAP_CACHE_DECKS = 3;
+function rememberAssetMap(deckId: string, entry: { sig: string; map: Record<string, string> }): void {
+  assetMapCache.delete(deckId);
+  assetMapCache.set(deckId, entry);
+  while (assetMapCache.size > ASSET_MAP_CACHE_DECKS) {
+    const oldest = assetMapCache.keys().next().value;
+    if (oldest === undefined) break;
+    assetMapCache.delete(oldest);
+  }
+}
 /** concurrent getAssetMap calls share ONE conversion run (StageFrame, the
  *  present-mode preloader and the neighbour warmer all ask at boot — without
  *  this, big browser decks would convert every blob to a data URL 3×) */
@@ -1141,10 +1155,13 @@ export async function getAssetMap(deckId: string, version: string | number): Pro
     if (!rec) return null;
     const sig = signatureOf(rec);
     const cached = assetMapCache.get(deckId);
-    if (cached && cached.sig === sig) return cached.map;
+    if (cached && cached.sig === sig) {
+      rememberAssetMap(deckId, cached); // LRU refresh
+      return cached.map;
+    }
     const keys = Object.keys(rec.assets);
     if (!keys.length) {
-      assetMapCache.set(deckId, { sig, map: {} });
+      rememberAssetMap(deckId, { sig, map: {} });
       return {};
     }
     // Parallel, off-main-thread conversion: every blob converts in the small
@@ -1156,7 +1173,7 @@ export async function getAssetMap(deckId: string, version: string | number): Pro
     for (let i = 0; i < keys.length; i++) {
       if (!(slots[i] instanceof Error)) map[keys[i]] = slots[i] as string;
     }
-    assetMapCache.set(deckId, { sig, map });
+    rememberAssetMap(deckId, { sig, map });
     return map;
   })();
   assetMapInflight.set(deckId, p);
