@@ -1,0 +1,103 @@
+{
+  "label": "before-lat100",
+  "deck": "nav-21",
+  "baseUrl": "http://localhost:3100",
+  "latencyMs": 100,
+  "settleMs": 400,
+  "scenarios": {
+    "sequential": {
+      "n": 20,
+      "min": 14,
+      "median": 224,
+      "p95": 343,
+      "max": 509,
+      "timeouts": 0,
+      "times": [
+        39,
+        218,
+        224,
+        270,
+        14,
+        220,
+        223,
+        195,
+        211,
+        225,
+        138,
+        219,
+        240,
+        242,
+        226,
+        291,
+        287,
+        509,
+        246,
+        343
+      ],
+      "compileRequests": 362,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "jump": {
+      "n": 4,
+      "min": 21,
+      "median": 100,
+      "p95": 210,
+      "max": 311,
+      "timeouts": 0,
+      "times": [
+        311,
+        21,
+        210,
+        100
+      ],
+      "compileRequests": 44,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "rapidClick": {
+      "lastClickToShownMs": 298,
+      "rendersDuringTravel": 15,
+      "compileRequests": 34,
+      "selected": "2121 · quote",
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "arrows": {
+      "unsupported": true,
+      "note": "arrow keys do not change the slide in this build",
+      "selected": "011 · title"
+    }
+  },
+  "consoleErrors": [
+    "WebSocket connection to 'ws://localhost:3003/socket.io/?EIO=4&transport=websocket' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)",
+    "Failed to load resource: the server responded with a status of 400 (Bad Request)"
+  ]
+}

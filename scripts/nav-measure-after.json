@@ -1,0 +1,90 @@
+{
+  "label": "after",
+  "deck": "nav-21",
+  "baseUrl": "http://localhost:3100",
+  "latencyMs": 0,
+  "settleMs": 900,
+  "scenarios": {
+    "sequential": {
+      "n": 20,
+      "min": 58,
+      "median": 85,
+      "p95": 124,
+      "max": 134,
+      "timeouts": 0,
+      "times": [
+        84,
+        88,
+        68,
+        134,
+        85,
+        85,
+        71,
+        91,
+        88,
+        90,
+        58,
+        88,
+        72,
+        79,
+        71,
+        124,
+        69,
+        87,
+        88,
+        94
+      ],
+      "compileRequests": 20,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "jump": {
+      "n": 4,
+      "min": 59,
+      "median": 65,
+      "p95": 68,
+      "max": 79,
+      "timeouts": 0,
+      "times": [
+        65,
+        68,
+        79,
+        59
+      ],
+      "compileRequests": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "rapidClick": {
+      "lastClickToShownMs": 67,
+      "rendersDuringTravel": 1,
+      "compileRequests": 0,
+      "selected": "2121 · quote",
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "arrows": {
+      "lastKeyToShownMs": 199,
+      "rendersDuringTravel": 1,
+      "compileRequests": 0,
+      "selected": "2121 · quote",
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    }
+  },
+  "consoleErrors": [
+    "WebSocket connection to 'ws://localhost:3003/socket.io/?EIO=4&transport=websocket' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED"
+  ]
+}

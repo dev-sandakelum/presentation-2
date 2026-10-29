@@ -54,8 +54,11 @@ export interface StageFrameProps {
   slideTotal?: number;
   className?: string;
   interactive?: boolean;
-  /** present-mode transition timings — omitted/undefined in editor previews */
+  /** slide-change transition timings — present mode and the studio preview
+   *  pass their own; omitted in thumbnails and static frames */
   transition?: TransitionTiming | null;
+  /** image URLs of neighbouring slides to decode inside the runtime */
+  preloadUrls?: string[];
   onSteps?: (steps: number) => void;
   onRuntimeError?: (err: { phase: string; message: string }) => void;
 }
@@ -114,7 +117,7 @@ export function StageFrame(props: StageFrameProps) {
     show = { bg: true, content: true, overlay: true },
     staticMode = false, thumbnail = false, loadPriority, version, step, slideIndex, slideTotal,
     compileVersion,
-    className, interactive = false, transition = null, onSteps, onRuntimeError,
+    className, interactive = false, transition = null, preloadUrls, onSteps, onRuntimeError,
   } = props;
 
   const frameId = useId().replace(/[^a-zA-Z0-9-]/g, "");
@@ -174,10 +177,10 @@ export function StageFrame(props: StageFrameProps) {
       slow = setTimeout(() => setStallLevel(1), 30_000);
       stuck = setTimeout(() => setStallLevel(2), 60_000);
     };
-    const key = `${deckId}:${slidePath}:${moduleVersion}`;
+    const key = `${deckId}:${slidePath}:`;
     const onModuleState = (event: Event) => {
       const detail = (event as CustomEvent<{ key: string; status: string }>).detail;
-      if (!detail?.key.startsWith(`${key}:`)) return;
+      if (!detail?.key.startsWith(key)) return;
       if (detail.status === "started" || detail.status === "finished") startWatch();
       if (detail.status === "cancelled") clearWatch();
     };
@@ -273,6 +276,7 @@ export function StageFrame(props: StageFrameProps) {
      clone, which the runtime would treat as a chrome refresh that kills the
      running transition). prevPostedIndexRef gives the travel direction. */
   const postedSlideIdRef = useRef<string | null>(null);
+  const lastShownSlideRef = useRef<string | null>(null);
   const prevPostedIndexRef = useRef<number | null>(null);
   const lastDirRef = useRef<"next" | "prev">("next");
 
@@ -422,6 +426,14 @@ export function StageFrame(props: StageFrameProps) {
     };
   }, [postLatest]);
 
+  // neighbour images → decoded inside the runtime document (its own cache
+  // partition), so next/previous never pops a picture in late
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win || !preloadUrls?.length || !loadedRef.current) return;
+    win.postMessage({ type: "preload", urls: preloadUrls.slice(0, 24) }, "*");
+  }, [preloadUrls]);
+
   // step updates — held alongside the config for a pending slide change so
   // a step never lands on the outgoing slide
   useEffect(() => {
@@ -438,6 +450,21 @@ export function StageFrame(props: StageFrameProps) {
       if (!m || typeof m !== "object" || m.frameId !== frameId) return;
       if (m.type === "ready" || m.type === "boot-ok" || m.type === "rendered") {
         loadedRef.current = true;
+      }
+      // navigation timing (Performance tab / DevTools): "stagesmith:nav:<slide>"
+      // measures from the selection to the moment the new slide is on stage
+      const phase = (m as { phase?: string }).phase;
+      if (!thumbnail && (m.type === "rendered" || (m.type === "transition" && (phase === "enter" || phase === "instant")))) {
+        const shownFor = postedSlideIdRef.current;
+        if (shownFor && shownFor !== lastShownSlideRef.current) {
+          lastShownSlideRef.current = shownFor;
+          try {
+            if (performance.getEntriesByName("stagesmith:nav:select", "mark").length) {
+              performance.measure(`stagesmith:nav:${shownFor}`, "stagesmith:nav:select");
+              performance.clearMarks("stagesmith:nav:select");
+            }
+          } catch { /* marks are best-effort */ }
+        }
       }
       if (m.type === "ready" || m.type === "boot-ok") {
         postLatest();
@@ -457,7 +484,7 @@ export function StageFrame(props: StageFrameProps) {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [frameId, onSteps, onRuntimeError, postLatest]);
+  }, [frameId, onSteps, onRuntimeError, postLatest, thumbnail]);
 
   const src = useMemo(() => `/runtime?f=${frameId}${thumbnail ? "&thumb=1" : ""}`, [frameId, thumbnail]);
 

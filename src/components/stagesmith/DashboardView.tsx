@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, memo } from "react";
 import {
   FileUp,
   Import,
@@ -30,7 +30,7 @@ import { SplashVeil } from "./LoadingScreen";
 import { useSync } from "@/hooks/useSync";
 import { useUiTheme, hydrateUiTheme } from "@/hooks/useUiTheme";
 import { useSaveQueue, readRecoverySnapshot } from "@/hooks/useSaveQueue";
-import { setLiveCompileOverrides, resolveModule } from "@/lib/stagesmith/client";
+import { setLiveCompileOverrides, resolveModule, setDeckFileStamps, markBufferPristine } from "@/lib/stagesmith/client";
 import { isExternalSignature, mayWriteContent } from "@/lib/stagesmith/save-safety";
 import { download, type SsNav } from "./shared";
 import { useToast } from "@/hooks/use-toast";
@@ -50,13 +50,41 @@ const CODE_SIDE_W_KEY = "ss-code-side-w";
 const CODE_SIDE_DEFAULT_W = 480;
 const CODE_SIDE_MIN_W = 300;
 const CODE_SIDE_MAX_W = 1000;
+/* bottom-dock code panel height — set by the drag handle between the
+ * preview and the code panel, persisted */
+const CODE_H_KEY = "ss-code-h";
+const CODE_H_DEFAULT = 300;
+const CODE_H_MIN = 140;
+/** the preview stage always keeps at least this much height */
+const PREVIEW_MIN_H = 220;
 
 function readCodeMinimized(): boolean {
   try {
-    return window.localStorage.getItem(CODE_MIN_KEY) === "1";
+    const v = window.localStorage.getItem(CODE_MIN_KEY);
+    // a fresh first load starts COLLAPSED (tab bar only) so the slide
+    // preview gets the space; afterwards the user's last choice wins
+    return v === null ? true : v === "1";
   } catch {
-    return false;
+    return true;
   }
+}
+
+function readCodeH(): number {
+  try {
+    const n = Number(window.localStorage.getItem(CODE_H_KEY));
+    return Number.isFinite(n) && n >= CODE_H_MIN ? n : CODE_H_DEFAULT;
+  } catch {
+    return CODE_H_DEFAULT;
+  }
+}
+
+/** keystrokes that belong to a text field, the code editor or an open menu
+ *  must never travel the filmstrip */
+function isEditableTarget(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t.isContentEditable) return true;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return true;
+  return Boolean(t.closest('.cm-editor, [role="menu"], [role="dialog"], [role="listbox"], [role="menuitem"], [contenteditable="true"]'));
 }
 
 function readCodeSide(): boolean {
@@ -92,11 +120,15 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   const [fileLoadErrors, setFileLoadErrors] = useState<Record<string, string>>({});
   const [compileRevision, setCompileRevision] = useState(0);
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
-  const [codeMinimized, setCodeMinimized] = useState(false);
+  // collapsed by default (fresh first load) — the persisted choice is read on mount
+  const [codeMinimized, setCodeMinimized] = useState(true);
   /** dock the code editor as a right side panel (user request) */
   const [codeSide, setCodeSide] = useState(false);
   const [codeSideW, setCodeSideW] = useState(CODE_SIDE_DEFAULT_W);
   const [sideDragging, setSideDragging] = useState(false);
+  /** bottom-dock code panel height (px) + its drag state */
+  const [codeH, setCodeH] = useState(CODE_H_DEFAULT);
+  const [hDragging, setHDragging] = useState(false);
   const [tab, setTab] = useState<CodeTab>("slide");
   const [qrOpen, setQrOpen] = useState(false);
   const [snapshots, setSnapshots] = useState<string[]>([]);
@@ -112,6 +144,15 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
    *  preview with a Loading editor… pane). */
   const [bootFilesReady, setBootFilesReady] = useState(false);
   const [bootCompileDone, setBootCompileDone] = useState(false);
+
+  // the compile cache validates a module against the deck's file rows
+  // (size:mtime per path) — registered synchronously so the very first
+  // resolve already sees them (an effect would run one render too late)
+  const stampedRowsRef = useRef<DeckBundle["files"] | null>(null);
+  if (bundle?.files && stampedRowsRef.current !== bundle.files) {
+    stampedRowsRef.current = bundle.files;
+    setDeckFileStamps(deckId, bundle.files);
+  }
 
   // app chrome theme (fix-list item 8) — hydrate once per mount
   const [uiTheme, setUiTheme] = useUiTheme();
@@ -129,6 +170,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     setCodeMinimized(readCodeMinimized());
     setCodeSide(readCodeSide());
     setCodeSideW(readCodeSideW());
+    setCodeH(readCodeH());
   }, []);
   const toggleCodeMin = useCallback(() => {
     setCodeMinimized((m) => {
@@ -188,6 +230,42 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     document.body.style.userSelect = "";
     try {
       window.localStorage.setItem(CODE_SIDE_W_KEY, String(sideWRef.current));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  /* ---------- bottom-dock code panel: drag handle above the tab bar ---------- */
+  const codeHRef = useRef(codeH);
+  codeHRef.current = codeH;
+  const clampCodeH = useCallback((h: number) => {
+    const avail = wrapRef.current ? wrapRef.current.clientHeight : 900;
+    const max = Math.max(CODE_H_MIN, avail - PREVIEW_MIN_H);
+    return Math.round(Math.max(CODE_H_MIN, Math.min(max, h)));
+  }, []);
+  const hDragRef = useRef<{ startY: number; startH: number } | null>(null);
+  const onHResizerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    hDragRef.current = { startY: e.clientY, startH: codeHRef.current };
+    setHDragging(true);
+    document.body.style.userSelect = "none";
+  }, []);
+  const onHResizerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      const d = hDragRef.current;
+      if (!d) return;
+      // dragging up grows the panel (it sits at the bottom edge)
+      setCodeH(clampCodeH(d.startH - (e.clientY - d.startY)));
+    },
+    [clampCodeH],
+  );
+  const onHResizerUp = useCallback(() => {
+    if (!hDragRef.current) return;
+    hDragRef.current = null;
+    setHDragging(false);
+    document.body.style.userSelect = "";
+    try {
+      window.localStorage.setItem(CODE_H_KEY, String(codeHRef.current));
     } catch {
       /* ignore */
     }
@@ -317,7 +395,9 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     }
     const replacements: Record<string, string> = {};
     for (const slot of readSlots) {
-      if (!(slot instanceof Error)) replacements[slot[0]] = slot[1];
+      if (slot instanceof Error) continue;
+      replacements[slot[0]] = slot[1];
+      markBufferPristine(deckId, slot[0], slot[1]); // fresh from disk — not an edit
     }
     setBundle(b);
     setDeck(b.deck);
@@ -488,6 +568,37 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     save.notifyChange();
   }, [save]);
 
+  /* ---------- slide navigation: filmstrip clicks, arrow keys, the counter ----------
+     ONE entry point for every input. Selection is plain state — the preview
+     (StageFrame) holds its config until the LATEST target has resolved, so
+     fast travel never renders the slides passed through; the editor follows
+     through a deferred value so it never competes with the preview. */
+  const slides = deck?.slides ?? [];
+  const slidesRef = useRef(slides);
+  slidesRef.current = slides;
+  const selIdRef = useRef(selId);
+  selIdRef.current = selId;
+  const select = useCallback((id: string) => {
+    if (typeof performance !== "undefined") performance.mark("stagesmith:nav:select");
+    setSelId(id);
+  }, []);
+  const selectIndex = useCallback(
+    (i: number) => {
+      const list = slidesRef.current;
+      if (!list.length) return;
+      const idx = Math.max(0, Math.min(list.length - 1, i));
+      if (list[idx].id !== selIdRef.current) select(list[idx].id);
+    },
+    [select],
+  );
+  const stepSlide = useCallback(
+    (delta: number) => {
+      const cur = slidesRef.current.findIndex((s) => s.id === selIdRef.current);
+      selectIndex((cur < 0 ? 0 : cur) + delta);
+    },
+    [selectIndex],
+  );
+
   /* ---------- keyboard ---------- */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -510,15 +621,40 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
       if (e.key === "F5") {
         e.preventDefault();
         nav.present(deckId, 0);
+        return;
+      }
+      // arrow travel — never while typing in the editor / an input, never
+      // inside an open menu, and never when something else handled the key
+      if (e.defaultPrevented || isEditableTarget(e.target)) return;
+      switch (e.key) {
+        case "ArrowRight":
+        case "ArrowDown":
+        case "PageDown":
+          e.preventDefault();
+          stepSlide(1);
+          break;
+        case "ArrowLeft":
+        case "ArrowUp":
+        case "PageUp":
+          e.preventDefault();
+          stepSlide(-1);
+          break;
+        case "Home":
+          e.preventDefault();
+          selectIndex(0);
+          break;
+        case "End":
+          e.preventDefault();
+          selectIndex(Number.MAX_SAFE_INTEGER);
+          break;
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [save, undo, redo, nav, deckId, toggleCodeMin]);
+  }, [save, undo, redo, nav, deckId, toggleCodeMin, stepSlide, selectIndex]);
 
   /* ---------- sync (presence + token for QR) ---------- */
   const sync = useSync(deckId, "editor", null, deck?.slides);
-  const slides = deck?.slides ?? [];
 
   /* ---------- deck ops ---------- */
   const applyDeck = useCallback((d: DeckJson) => {
@@ -686,6 +822,11 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   );
 
   const sel = useMemo(() => slides.find((s) => s.id === selId) ?? null, [slides, selId]);
+  const selIndex = slides.findIndex((s) => s.id === selId);
+  /** the editor follows the selection at lower priority than the preview
+   *  and the filmstrip highlight — during fast travel React may skip the
+   *  intermediate editor renders entirely */
+  const deferredSel = useDeferredValue(sel);
 
   /* ---------- editor boot gate (issues 21 + 22) ----------
    * The loading screen stays until the deck, the selected slide's file and
@@ -724,7 +865,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, [deckId, selSlidePath, version]);
 
   const bootReady = !deck || !sel ? true : bootFilesReady && bootCompileDone;
@@ -748,6 +889,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
         setFileLoadErrors((current) => { const next = { ...current }; delete next[path]; return next; });
         try {
           const content = await api.readFile(deckId, path);
+          markBufferPristine(deckId, path, content); // identical to disk — compiles stay cached
           setBuffers((b) => (b[path] === undefined ? { ...b, [path]: content } : b));
         } catch (error) {
           setFileLoadErrors((current) => ({ ...current, [path]: (error as Error).message || "Read failed" }));
@@ -762,6 +904,31 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     },
     [deckId, toast],
   );
+
+  // warm the neighbours' source files in idle time so the editor opens
+  // next/previous instantly (their modules are warmed by the preview pane)
+  useEffect(() => {
+    if (!deck || !sel) return;
+    const list = slidesRef.current;
+    const i = list.findIndex((s) => s.id === sel.id);
+    const targets = [list[i + 1], list[i - 1]].filter(Boolean).map((s) => `slides/${s.id}.tsx`);
+    if (!targets.length) return;
+    let cancelled = false;
+    let idle: number | null = null;
+    const run = () => {
+      if (cancelled) return;
+      for (const p of targets) void ensureBuffer(p);
+    };
+    const timer = setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(run, { timeout: 2000 });
+      else run();
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      if (idle !== null && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idle);
+    };
+  }, [deck, sel, ensureBuffer]);
 
   const title = deck?.title ?? deckId;
   const anyDirty = Object.values(dirty).some(Boolean);
@@ -1040,7 +1207,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
           version={version}
           compileVersion={`${version}:${compileRevision}`}
           selId={selId}
-          onSelect={(id) => setSelId(id)}
+          onSelect={select}
           onReorder={reorder}
           onDuplicate={duplicate}
           onDelete={remove}
@@ -1053,8 +1220,8 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
             familiar bottom-dock shape and the preview reclaims full width */}
         <div
           ref={wrapRef}
-          className={`ss-preview-wrap ${codeSide && !codeMinimized ? "side" : ""}`}
-          style={codeSide && !codeMinimized ? ({ "--ss-code-w": `${codeSideW}px` } as React.CSSProperties) : undefined}
+          className={`ss-preview-wrap ${codeSide && !codeMinimized ? "side" : ""} ${hDragging || sideDragging ? "resizing" : ""}`}
+          style={{ "--ss-code-w": `${codeSideW}px`, "--ss-code-h": `${codeH}px` } as React.CSSProperties}
         >
           <div className="ss-preview-main">
             <PreviewPane
@@ -1068,6 +1235,18 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
               onDeckMode={setDeckMode}
             />
           </div>
+          {!codeSide && !codeMinimized && (
+            <div
+              className={`ss-h-resizer ${hDragging ? "drag" : ""}`}
+              onPointerDown={onHResizerDown}
+              onPointerMove={onHResizerMove}
+              onPointerUp={onHResizerUp}
+              onPointerCancel={onHResizerUp}
+              role="separator"
+              aria-orientation="horizontal"
+              title="Drag to resize the code panel"
+            />
+          )}
           {codeSide && !codeMinimized && (
             <div
               className={`ss-side-resizer ${sideDragging ? "drag" : ""}`}
@@ -1083,7 +1262,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
             deck={deck}
             files={bundle?.files ?? []}
             onFilesChanged={applyFilesDelta}
-            sel={sel}
+            sel={deferredSel}
             tab={tab}
             onTab={setTab}
             buffers={buffers}
@@ -1133,8 +1312,33 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
 
       {/* status bar (Chassé .status) */}
       <footer className="ss-statusbar">
-        <span>
-          Slide {(deck.slides.findIndex((s) => s.id === selId) + 1 || 1)} of {deck.slides.length}
+        <span className="ss-slide-counter">
+          Slide{" "}
+          <input
+            key={selIndex}
+            className="ss-counter-input"
+            type="number"
+            min={1}
+            max={deck.slides.length}
+            defaultValue={(selIndex < 0 ? 0 : selIndex) + 1}
+            aria-label="Go to slide"
+            title="Type a slide number and press Enter"
+            onFocus={(e) => e.currentTarget.select()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                const n = parseInt(e.currentTarget.value, 10);
+                if (Number.isFinite(n)) selectIndex(n - 1);
+                e.currentTarget.blur();
+              } else if (e.key === "Escape") {
+                e.currentTarget.blur();
+              }
+            }}
+            onBlur={(e) => {
+              const n = parseInt(e.target.value, 10);
+              if (Number.isFinite(n) && n - 1 !== selIndex) selectIndex(n - 1);
+            }}
+          />{" "}
+          of {deck.slides.length}
         </span>
         <span style={{ flex: 1 }} />
         <span className="kbd-hints">

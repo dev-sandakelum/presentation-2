@@ -233,6 +233,26 @@ html[data-ss-theme="light"] .ss-btn.ss-btn-acc { color: #ffffff; }
   white-space: nowrap;
   overflow: hidden;
 }
+.ss-slide-counter { display: inline-flex; align-items: center; gap: 4px; }
+.ss-counter-input {
+  width: 38px;
+  height: 18px;
+  padding: 0 4px;
+  text-align: center;
+  background: transparent;
+  color: var(--ss-ink);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font: 500 11px var(--ss-fm);
+  outline: none;
+  -moz-appearance: textfield;
+  appearance: textfield;
+  transition: border-color 0.15s, background 0.15s;
+}
+.ss-counter-input::-webkit-outer-spin-button,
+.ss-counter-input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.ss-counter-input:hover { border-color: var(--ss-line-strong); }
+.ss-counter-input:focus { border-color: var(--ss-acc); background: var(--ss-panel2); }
 .ss-statusbar kbd {
   font: 500 10.5px var(--ss-fm);
   border: 1px solid var(--ss-line-strong);
@@ -292,12 +312,13 @@ html[data-ss-theme="light"] .ss-btn.ss-btn-acc { color: #ffffff; }
   border-radius: 7px;
   overflow: hidden;
   background: var(--ss-thumbbg);
-  transition: border-color 0.15s, box-shadow 0.15s;
+  transition: border-color 0.2s var(--ss-ease), box-shadow 0.2s var(--ss-ease), transform 0.2s var(--ss-ease);
 }
 .ss-thumb-item:hover .ss-thumb { border-color: var(--ss-line-strong); }
 .ss-thumb-item.sel .ss-thumb {
   border-color: var(--ss-acc);
   box-shadow: 0 0 0 3px var(--ss-acc-soft);
+  transform: scale(1.015);
 }
 .ss-thumb-cap {
   margin-top: 5px;
@@ -448,11 +469,10 @@ html[data-ss-theme="light"] .ss-btn.ss-btn-acc { color: #ffffff; }
 }
 /* narrow panel: the tab row flows onto multiple lines instead of overflowing */
 .ss-preview-wrap.side .ss-code-tabs { flex-wrap: wrap; min-width: 0; }
-/* tall editor: body flexes to the panel height instead of the fixed 260px */
-.ss-preview-wrap.side .ss-codepane > .ss-codepane-body {
-  flex: 1 1 0;
+/* side dock: the panel is as tall as the column, never height-animated */
+.ss-preview-wrap.side .ss-codepane {
   height: auto;
-  min-height: 0;
+  transition: none;
 }
 /* drag handle between the preview and the side code panel */
 .ss-side-resizer {
@@ -471,6 +491,25 @@ html[data-ss-theme="light"] .ss-btn.ss-btn-acc { color: #ffffff; }
 }
 .ss-side-resizer:hover,
 .ss-side-resizer.drag { background: var(--ss-acc-soft); }
+/* drag handle between the preview and the bottom-docked code panel */
+.ss-h-resizer {
+  flex: 0 0 5px;
+  position: relative;
+  cursor: row-resize;
+  background: transparent;
+  transition: background 0.15s;
+  touch-action: none;
+  z-index: 5;
+}
+.ss-h-resizer::before {
+  content: "";
+  position: absolute;
+  inset: -4px 0; /* 13px hit area centered on the 5px line */
+}
+.ss-h-resizer:hover,
+.ss-h-resizer.drag { background: var(--ss-acc-soft); }
+.ss-preview-wrap.resizing .ss-codepane { transition: none; }
+.ss-preview-wrap.resizing iframe { pointer-events: none; }
 .ss-preview-toolbar {
   flex: none;
   height: 44px;
@@ -542,6 +581,20 @@ html[data-ss-theme="light"] .ss-btn.ss-btn-acc { color: #ffffff; }
   display: flex;
   flex-direction: column;
   min-height: 40px;
+  /* bottom dock: the drag handle sets --ss-code-h; collapse/expand animates
+     the height (the preview re-fits through its ResizeObserver) */
+  height: var(--ss-code-h, 300px);
+  overflow: hidden;
+  transition: height 0.22s var(--ss-ease);
+}
+/* collapsed: just the tab bar (40px head + 1px top border) */
+.ss-codepane.min { height: 41px; }
+/* the foldable part — error banner + body; inert while collapsed */
+.ss-codepane-fold {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 .ss-codepane-head {
   flex: none;
@@ -585,12 +638,24 @@ html[data-ss-theme="light"] .ss-btn.ss-btn-acc { color: #ffffff; }
   color: #2a0d18;
   font: 700 10px var(--ss-fm);
 }
-.ss-codepane-body { position: relative; }
-.ss-cm { height: 260px; overflow: hidden; font-size: 12.5px; display: flex; flex-direction: column; }
-.ss-cm > .cm-theme { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.ss-cm .cm-editor { flex: 1 1 auto; min-height: 0; height: 100%; }
+.ss-codepane-body { position: relative; flex: 1 1 auto; min-height: 0; }
+/* the editor fills whatever height the panel has; long files scroll inside
+   .cm-scroller (vertical) and long lines scroll horizontally — never the page */
+.ss-cm { flex: 1 1 auto; min-height: 0; overflow: hidden; font-size: 12.5px; display: flex; flex-direction: column; }
+.ss-cm-stack { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.ss-cm-host { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.ss-cm-host > .cm-editor { flex: 1 1 auto; min-height: 0; height: 100%; }
 .ss-cm .cm-editor.cm-focused { outline: none; }
 .ss-cm .cm-scroller { overflow: auto; }
+.ss-cm-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  gap: 8px;
+  background: var(--ss-panel);
+}
 
 .ss-error-banner {
   display: flex;

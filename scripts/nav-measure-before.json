@@ -1,0 +1,82 @@
+{
+  "label": "before",
+  "deck": "nav-21",
+  "baseUrl": "http://localhost:3100",
+  "scenarios": {
+    "sequential": {
+      "n": 20,
+      "min": 15,
+      "median": 17,
+      "p95": 24,
+      "max": 92,
+      "timeouts": 0,
+      "times": [
+        92,
+        17,
+        18,
+        17,
+        17,
+        16,
+        18,
+        24,
+        17,
+        16,
+        17,
+        20,
+        16,
+        17,
+        16,
+        16,
+        18,
+        18,
+        15,
+        16
+      ],
+      "compileRequests": 943,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "jump": {
+      "n": 4,
+      "min": 16,
+      "median": 17,
+      "p95": 18,
+      "max": 18,
+      "timeouts": 0,
+      "times": [
+        18,
+        16,
+        17,
+        18
+      ],
+      "compileRequests": 0,
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "rapidClick": {
+      "lastClickToShownMs": 12,
+      "rendersDuringTravel": 20,
+      "compileRequests": 0,
+      "selected": "2121 · quote",
+      "longTasks": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      }
+    },
+    "arrows": {
+      "unsupported": true,
+      "note": "arrow keys do not change the slide in this build",
+      "selected": "011 · title"
+    }
+  },
+  "consoleErrors": [
+    "WebSocket connection to 'ws://localhost:3003/socket.io/?EIO=4&transport=websocket' failed: Error in connection establishment: net::ERR_CONNECTION_REFUSED"
+  ]
+}

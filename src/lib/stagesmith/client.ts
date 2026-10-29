@@ -217,37 +217,55 @@ export interface ModuleInfo {
   ver: string;
   steps: number;
   error: string | null;
+  /** deck files that took part in the bundle (entry first) */
+  deps?: string[];
 }
 
-const moduleCache = new Map<string, ModuleInfo>();
-/** The compiled-module cache is BOUNDED (LRU): a compiled slide is tens to
- *  hundreds of KB of ESM text, and every live edit, deck switch and version
- *  bump used to add a new entry while nothing but a version change for the
- *  SAME deck ever removed one. Hits refresh insertion order; inserts evict
- *  the oldest entries past either limit. */
+/* ------------------------------------------------------------------ */
+/* compiled-module cache — content-addressed, one entry per module      */
+/* ------------------------------------------------------------------ */
+/**
+ * An entry is VALID while every file of its dependency closure still has
+ * the stamp it was compiled with:
+ *   - a file open in the editor        → `o:<hash of the live buffer>`
+ *   - a file known from the deck rows  → `d:<size:mtime>`
+ *   - anything else                    → `v:<deck signature>`
+ * So typing in slide 7 recompiles slide 7 and nothing else, saving the deck
+ * recompiles nothing whose content did not move, and an edit to a shared
+ * helper recompiles exactly the slides that import it. (The old cache keyed
+ * every module by deck signature + a hash of ALL live buffers and evicted
+ * the whole deck on every change — a slide switch that merely loaded the
+ * slide's file into the editor recompiled slide, background, overlay and
+ * every thumbnail.)
+ *
+ * The cache is BOUNDED (LRU): a compiled slide is tens to hundreds of KB of
+ * ESM text.
+ */
+interface ModuleEntry {
+  info: ModuleInfo;
+  /** dependency path → stamp at compile time */
+  stamps: Record<string, string>;
+}
+const moduleCache = new Map<string, ModuleEntry>();
 const MODULE_CACHE_MAX_ENTRIES = 240;
 const MODULE_CACHE_MAX_CHARS = 48 * 1024 * 1024; // ≈96 MB of UTF-16 at most
 let moduleCacheChars = 0;
 
-function moduleCacheGet(key: string): ModuleInfo | undefined {
-  const hit = moduleCache.get(key);
-  if (!hit) return undefined;
-  moduleCache.delete(key);
-  moduleCache.set(key, hit); // LRU refresh
-  return hit;
+function moduleKey(deckId: string, path: string): string {
+  return `${deckId}:${path}`;
 }
 
 function moduleCacheDelete(key: string): void {
   const old = moduleCache.get(key);
   if (!old) return;
   moduleCache.delete(key);
-  moduleCacheChars -= old.code?.length ?? 0;
+  moduleCacheChars -= old.info.code?.length ?? 0;
 }
 
-function moduleCacheSet(key: string, info: ModuleInfo): void {
+function moduleCacheSet(key: string, entry: ModuleEntry): void {
   moduleCacheDelete(key);
-  moduleCache.set(key, info);
-  moduleCacheChars += info.code?.length ?? 0;
+  moduleCache.set(key, entry);
+  moduleCacheChars += entry.info.code?.length ?? 0;
   for (const k of moduleCache.keys()) {
     if (moduleCache.size <= MODULE_CACHE_MAX_ENTRIES && moduleCacheChars <= MODULE_CACHE_MAX_CHARS) break;
     if (k === key) continue;
@@ -260,52 +278,152 @@ export function moduleCacheStats(): { entries: number; chars: number } {
   return { entries: moduleCache.size, chars: moduleCacheChars };
 }
 
-/** tracks the last-seen version per deckId — when it changes, stale entries
- *  for that deck are evicted so a reopened deck never serves old compiled
- *  modules from a previous session version. */
-const deckVersionSeen = new Map<string, string | number>();
+/** fnv1a — cheap, non-cryptographic, enough for change detection */
+function fnv(text: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36) + "." + text.length.toString(36);
+}
 
-/** concurrent resolveModule calls for the same key share ONE request — the
- *  present-mode preloader and StageFrame's own resolution race for the same
- *  modules; without this both would compile/fetch the file twice. */
-const inflightModules = new Map<string, Promise<ModuleInfo>>();
-type ModulePriority = "selected" | "normal" | "background";
-const MODULE_CONCURRENCY = 4;
-const moduleQueue: Array<{ key: string; priority: ModulePriority; queuedAt: number; run: () => void; cancel: () => void }> = [];
-let activeModuleJobs = 0;
-const moduleRequestStates = new Map<string, { status: "queued" | "started" | "finished" | "cancelled"; queuedAt: number; startedAt?: number }>();
+/** on-disk identity of every deck file (`size:mtime`), registered by the
+ *  editor from the bundle's file rows — lets a module stay cached across
+ *  deck-signature changes that did not touch its files */
+const deckFileStamps = new Map<string, Record<string, string>>();
+export function setDeckFileStamps(deckId: string, rows: ReadonlyArray<{ path: string; size: number; mtime: number }>): void {
+  const map: Record<string, string> = {};
+  for (const r of rows) map[r.path] = `${r.size}:${r.mtime}`;
+  deckFileStamps.set(deckId, map);
+}
+
+/** live editor buffers (path → text) per deck — compiled INSTEAD of the
+ *  saved file, so the preview tracks keystrokes before autosave */
 const liveCompileOverrides = new Map<string, Record<string, string>>();
-
-/** internal marker so transient transport failures keep their original
- *  message through the retry ladder without turning into generic errors */
-class LoadFailure extends Error {}
+/** per overrides object: path → hash (and "*" → hash of the whole set) */
+const overrideHashes = new WeakMap<Record<string, string>, Map<string, string>>();
 
 export function setLiveCompileOverrides(deckId: string, files: Record<string, string>): void {
   liveCompileOverrides.set(deckId, { ...files });
 }
 
-function liveOverrideKey(files: Record<string, string>): string {
-  const text = Object.keys(files).sort().map((p) => `${p}\0${files[p]}`).join("\x01");
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-  return (h >>> 0).toString(16);
+/** content hash of a buffer as it was READ FROM DISK — while the live buffer
+ *  still equals it, the file keeps its disk stamp, so merely opening a slide
+ *  in the editor never invalidates anything compiled from the saved file */
+const pristineHashes = new Map<string, Record<string, string>>();
+export function markBufferPristine(deckId: string, path: string, text: string): void {
+  let m = pristineHashes.get(deckId);
+  if (!m) {
+    m = {};
+    pristineHashes.set(deckId, m);
+  }
+  m[path] = fnv(text);
 }
 
-export function getModuleRequestState(deckId: string, path: string, version: string | number) {
-  const prefix = `${deckId}:${path}:${version}:`;
+function overrideHashOf(overrides: Record<string, string>, path: string): string | null {
+  const text = overrides[path];
+  if (text === undefined) return null;
+  let m = overrideHashes.get(overrides);
+  if (!m) {
+    m = new Map();
+    overrideHashes.set(overrides, m);
+  }
+  let h = m.get(path);
+  if (h === undefined) {
+    h = fnv(text);
+    m.set(path, h);
+  }
+  return h;
+}
+
+function overrideSetHash(overrides: Record<string, string>): string {
+  let m = overrideHashes.get(overrides);
+  if (!m) {
+    m = new Map();
+    overrideHashes.set(overrides, m);
+  }
+  let h = m.get("*");
+  if (h === undefined) {
+    h = fnv(Object.keys(overrides).sort().map((p) => `${p}\0${overrideHashOf(overrides, p)}`).join("\x01"));
+    m.set("*", h);
+  }
+  return h;
+}
+
+function stampFor(deckId: string, path: string, version: string | number, overrides: Record<string, string>): string {
+  const o = overrideHashOf(overrides, path);
+  if (o !== null && pristineHashes.get(deckId)?.[path] !== o) return `o:${o}`;
+  const d = deckFileStamps.get(deckId)?.[path];
+  if (d !== undefined) return `d:${d}`;
+  return `v:${version}`;
+}
+
+function entryValid(deckId: string, entry: ModuleEntry, version: string | number, overrides: Record<string, string>): boolean {
+  for (const dep in entry.stamps) {
+    if (entry.stamps[dep] !== stampFor(deckId, dep, version, overrides)) return false;
+  }
+  return true;
+}
+
+/** the cached module when it is current — synchronous, no work at all */
+export function peekModule(deckId: string, path: string, version: string | number): ModuleInfo | null {
+  const entry = moduleCache.get(moduleKey(deckId, path));
+  if (!entry) return null;
+  return entryValid(deckId, entry, version, liveCompileOverrides.get(deckId) ?? {}) ? entry.info : null;
+}
+
+/** the live-edit state RELEVANT to one module: stamps of its known
+ *  dependency closure (just the entry file until it compiled once). Stable
+ *  while nothing the module depends on changes — the filmstrip keys each
+ *  thumbnail on it, so a keystroke in slide 7 leaves the other twenty
+ *  thumbnails (and their compiles) untouched. */
+export function liveSignatureFor(deckId: string, path: string, version: string | number): string {
+  const overrides = liveCompileOverrides.get(deckId) ?? {};
+  const entry = moduleCache.get(moduleKey(deckId, path));
+  const deps = entry ? Object.keys(entry.stamps) : [path];
+  return fnv(deps.map((d) => `${d}=${stampFor(deckId, d, version, overrides)}`).join("|"));
+}
+
+/** concurrent resolveModule calls for the same request share ONE compile —
+ *  the preview, the filmstrip diagnostics and the thumbnail pipeline all
+ *  ask for the same modules at the same time */
+const inflightModules = new Map<string, Promise<ModuleInfo>>();
+type ModulePriority = "selected" | "normal" | "background";
+const MODULE_CONCURRENCY = 4;
+const PRIORITY_RANK: Record<ModulePriority, number> = { selected: 0, normal: 1, background: 2 };
+const moduleQueue: Array<{ key: string; priority: ModulePriority; queuedAt: number; run: () => void; cancel: () => void }> = [];
+let activeModuleJobs = 0;
+const moduleRequestStates = new Map<string, { status: "queued" | "started" | "finished" | "cancelled"; queuedAt: number; startedAt?: number }>();
+
+/** internal marker so transient transport failures keep their original
+ *  message through the retry ladder without turning into generic errors */
+class LoadFailure extends Error {}
+
+ 
+export function getModuleRequestState(deckId: string, path: string, _version?: string | number) {
+  const prefix = `${deckId}:${path}:`;
   return [...moduleRequestStates.entries()].filter(([key]) => key.startsWith(prefix)).sort((a, b) => b[1].queuedAt - a[1].queuedAt)[0]?.[1] ?? null;
 }
 
 function notifyModuleState(key: string, state: { status: "queued" | "started" | "finished" | "cancelled"; queuedAt: number; startedAt?: number }) {
   moduleRequestStates.set(key, state);
+  if (moduleRequestStates.size > 2000) {
+    // bounded — settled states are only read by the stall watcher of the
+    // slide currently on stage
+    for (const [k, v] of moduleRequestStates) {
+      if (v.status === "finished" || v.status === "cancelled") moduleRequestStates.delete(k);
+      if (moduleRequestStates.size <= 1000) break;
+    }
+  }
   if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("stagesmith-module-state", { detail: { key, ...state } }));
+}
+
+function sortModuleQueue(): void {
+  moduleQueue.sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || a.queuedAt - b.queuedAt);
 }
 
 function scheduleModule(key: string, priority: ModulePriority, deckId: string, path: string, work: () => Promise<ModuleInfo>): Promise<ModuleInfo> {
   return new Promise((resolve) => {
     const queuedAt = Date.now();
     notifyModuleState(key, { status: "queued", queuedAt });
-    console.info("[slide-load] queued", { deckId, path, priority, concurrencyLimit: MODULE_CONCURRENCY });
     const job = {
       key,
       priority,
@@ -319,18 +437,17 @@ function scheduleModule(key: string, priority: ModulePriority, deckId: string, p
         activeModuleJobs++;
         const startedAt = Date.now();
         notifyModuleState(key, { status: "started", queuedAt, startedAt });
-        console.info("[slide-load] started", { deckId, path, queueWaitMs: startedAt - queuedAt, concurrencyLimit: MODULE_CONCURRENCY });
         Promise.resolve().then(work).then(resolve, (error) => resolve({ url: null, code: null, ver: "err", steps: 1, error: String(error) })).finally(() => {
           const finishedAt = Date.now();
           notifyModuleState(key, { status: "finished", queuedAt, startedAt });
           activeModuleJobs--;
-          console.info("[slide-load] finished", { deckId, path, queueWaitMs: startedAt - queuedAt, loadMs: finishedAt - startedAt, concurrencyLimit: MODULE_CONCURRENCY });
+          console.debug("[slide-load] compiled", { deckId, path, priority: job.priority, queueWaitMs: startedAt - queuedAt, loadMs: finishedAt - startedAt });
           drainModuleQueue();
         });
       },
     };
     moduleQueue.push(job);
-    moduleQueue.sort((a, b) => ({ selected: 0, normal: 1, background: 2 }[a.priority] - { selected: 0, normal: 1, background: 2 }[b.priority]) || a.queuedAt - b.queuedAt);
+    sortModuleQueue();
     drainModuleQueue();
   });
 }
@@ -339,72 +456,95 @@ function drainModuleQueue(): void {
   while (activeModuleJobs < MODULE_CONCURRENCY && moduleQueue.length) moduleQueue.shift()!.run();
 }
 
+/** a queued (not yet started) background job is bumped to the front when a
+ *  more urgent caller asks for the same module — the preview's own request
+ *  must never wait behind twenty thumbnail compiles */
+function promoteQueued(key: string, priority: ModulePriority): void {
+  const job = moduleQueue.find((j) => j.key === key);
+  if (!job || PRIORITY_RANK[priority] >= PRIORITY_RANK[job.priority]) return;
+  job.priority = priority;
+  sortModuleQueue();
+}
+
 /**
  * Resolve a deck layer (slide/bg/overlay) to a loadable module.
- * Server decks → compile URL (GET /api/compile?meta=1).
- * Browser decks → stateless POST /api/compile with the whole file map;
- * the returned bundle is self-contained and is imported by the runtime
+ * Server decks → stateless POST /api/compile with the live overrides.
+ * Browser/desktop decks → stateless POST /api/compile with the whole file
+ * map; the returned bundle is self-contained and is imported by the runtime
  * from a blob URL.
+ *
+ * Cached per module path, content-addressed (see ModuleEntry above): a hit
+ * costs nothing and never touches the network.
  */
 export function resolveModule(deckId: string, path: string, version: string | number, priority: ModulePriority = "normal", force = false): Promise<ModuleInfo> {
-  // when the version advances for this deck, drop all stale cache entries for
-  // it — ensures a reopened (or live-edited) deck always recompiles its modules
-  const lastVersion = deckVersionSeen.get(deckId);
-  if (lastVersion !== undefined && lastVersion !== version) {
-    for (const k of [...moduleCache.keys()]) {
-      if (k.startsWith(`${deckId}:`)) moduleCacheDelete(k);
-    }
-  }
-  deckVersionSeen.set(deckId, version);
-
   const overrides = liveCompileOverrides.get(deckId) ?? {};
-  const overrideHash = liveOverrideKey(overrides);
-  const key = `${deckId}:${path}:${version}:${overrideHash}`;
-  const hit = moduleCacheGet(key);
-  if (hit && !force) return Promise.resolve(hit);
-  const pending = inflightModules.get(key);
-  if (pending && !force) return pending;
+  const key = moduleKey(deckId, path);
+  const entry = moduleCache.get(key);
+  if (entry && !force && entryValid(deckId, entry, version, overrides)) {
+    moduleCache.delete(key);
+    moduleCache.set(key, entry); // LRU refresh
+    return Promise.resolve(entry.info);
+  }
+  // identical request state → one shared compile. In the studio (file rows
+  // registered) the deck signature is not part of the identity: the preview,
+  // the filmstrip and the thumbnails may carry different version strings
+  // for the very same module
+  const requestKey = `${deckId}:${path}:${deckFileStamps.has(deckId) ? "" : version}:${overrideSetHash(overrides)}`;
+  const pending = inflightModules.get(requestKey);
+  if (pending && !force) {
+    promoteQueued(requestKey, priority);
+    return pending;
+  }
   if (force) {
     moduleCacheDelete(key);
-    inflightModules.delete(key);
-    const queuedIndex = moduleQueue.findIndex((job) => job.key === key);
+    inflightModules.delete(requestKey);
+    const queuedIndex = moduleQueue.findIndex((job) => job.key === requestKey);
     if (queuedIndex >= 0) moduleQueue.splice(queuedIndex, 1)[0].cancel();
   }
+  // stamps are taken NOW: an edit that lands while the compile runs must
+  // invalidate the result it produces
+  const stampNow = (dep: string) => stampFor(deckId, dep, version, overrides);
   const compilePhase = `stagesmith:compile:${deckId}:${path}:${version}`;
   let p!: Promise<ModuleInfo>;
-  p = scheduleModule(key, priority, deckId, path, async () => {
+  p = scheduleModule(requestKey, priority, deckId, path, async () => {
     if (typeof performance !== "undefined") performance.mark(`${compilePhase}:start`);
     const runOnce = async (): Promise<ModuleInfo> => {
       try {
         let info: ModuleInfo;
         const store = await deckStoreOf(deckId);
-      if (store === "desktop" || store === "browser") {
-        const rec = store === "desktop" ? await desktop.getRecord(deckId) : await local.getRecord(deckId);
-        if (!rec) throw new Error("Deck not found");
-        if (store === "desktop" && rec.files[path] === undefined) {
-          // Desktop records stream their noncritical source files after the
-          // first slide. Resolve a requested module on demand instead of
-          // compiling against an incomplete startup snapshot.
-          rec.files[path] = await desktop.readFile(deckId, path);
+        if (store === "desktop" || store === "browser") {
+          const rec = store === "desktop" ? await desktop.getRecord(deckId) : await local.getRecord(deckId);
+          if (!rec) throw new Error("Deck not found");
+          if (store === "desktop" && rec.files[path] === undefined) {
+            // Desktop records stream their noncritical source files after the
+            // first slide. Resolve a requested module on demand instead of
+            // compiling against an incomplete startup snapshot.
+            rec.files[path] = await desktop.readFile(deckId, path);
+          }
+          const data = await compilePost<{ ok: boolean; js?: string; steps?: number; ver?: string; error?: string; deps?: string[] }>({
+            files: { ...rec.files, ...overrides },
+            entry: path,
+          });
+          info = data.ok
+            ? { url: null, code: data.js ?? "", ver: data.ver ?? String(data.js?.length ?? 0), steps: data.steps || 1, error: null, deps: data.deps }
+            : { url: null, code: null, ver: "err", steps: 1, error: data.error || "Compile failed" };
+        } else {
+          const data = await compilePost<{ ok: boolean; js?: string; steps?: number; error?: string; ver?: string; deps?: string[] }>({
+            deckId,
+            entry: path,
+            overrides,
+          });
+          info = data.ok
+            ? { url: null, code: data.js ?? "", ver: data.ver ?? "", steps: data.steps || 1, error: null, deps: data.deps }
+            : { url: null, code: null, ver: "err", steps: 1, error: data.error || "Compile failed" };
         }
-        const data = await compilePost<{ ok: boolean; js?: string; steps?: number; ver?: string; error?: string }>({
-          files: { ...rec.files, ...overrides },
-          entry: path,
-        });
-        info = data.ok
-          ? { url: null, code: data.js ?? "", ver: data.ver ?? String(data.js?.length ?? 0), steps: data.steps || 1, error: null }
-          : { url: null, code: null, ver: "err", steps: 1, error: data.error || "Compile failed" };
-      } else {
-        const data = await compilePost<{ ok: boolean; js?: string; steps?: number; error?: string; ver?: string }>({
-          deckId,
-          entry: path,
-          overrides,
-        });
-        info = data.ok
-          ? { url: null, code: data.js ?? "", ver: data.ver ?? "", steps: data.steps || 1, error: null }
-          : { url: null, code: null, ver: "err", steps: 1, error: data.error || "Compile failed" };
-      }
-      if (!info.error) moduleCacheSet(key, info);
+        if (!info.error) {
+          const deps = info.deps && info.deps.length ? info.deps : [path];
+          const stamps: Record<string, string> = {};
+          for (const dep of deps) stamps[dep] = stampNow(dep);
+          if (!stamps[path]) stamps[path] = stampNow(path);
+          moduleCacheSet(key, { info, stamps });
+        }
         return info;
       } catch (e) {
         throw new LoadFailure((e as Error).message || String(e));
@@ -439,9 +579,9 @@ export function resolveModule(deckId: string, path: string, version: string | nu
       }
     }
   }).finally(() => {
-    if (inflightModules.get(key) === p) inflightModules.delete(key);
+    if (inflightModules.get(requestKey) === p) inflightModules.delete(requestKey);
   });
-  inflightModules.set(key, p);
+  inflightModules.set(requestKey, p);
   return p;
 }
 

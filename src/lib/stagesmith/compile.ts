@@ -273,6 +273,10 @@ export interface VirtualCompileResult {
   steps: number;
   /** sha of the output — used as the module version key */
   ver: string;
+  /** every project file that took part in the bundle (entry first) — the
+   *  client caches the module until one of THESE changes, so an edit in
+   *  slide 7 never recompiles slide 8 */
+  deps: string[];
 }
 
 /** posix-style helpers — deck paths are always forward-slash relative */
@@ -324,11 +328,13 @@ export async function compileVirtual(
     error,
     steps: 1,
     ver: "err",
+    deps: entry ? [entry] : [],
   });
   if (!entry || files[entry] === undefined) {
     return errOut(`Entry file not found: ${entry || "(none)"}`);
   }
 
+  const deps = new Set<string>([entry]);
   const virtual: esbuild.Plugin = {
     name: "stagesmith-virtual",
     setup(build) {
@@ -362,6 +368,7 @@ export async function compileVirtual(
         return { path: resolved, namespace: "ss-virtual" };
       });
       build.onLoad({ filter: /.*/, namespace: "ss-virtual" }, (args) => {
+        deps.add(args.path);
         const ext = path.posix.extname(args.path);
         if (IMAGE_EXT.includes(ext)) {
           return {
@@ -396,6 +403,7 @@ export async function compileVirtual(
       js,
       steps: detectSteps(files[entry]),
       ver: await sha(js),
+      deps: [...deps],
     };
   } catch (e: unknown) {
     const err = e as {

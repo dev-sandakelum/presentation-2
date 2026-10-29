@@ -51,16 +51,33 @@ function useFormatOnOpen(
   useEffect(() => {
     if (!path || content === undefined) return;
     if (!FORMATABLE_EXT.test(path) || doneRef.current.has(path) || busyRef.current === path) return;
-    busyRef.current = path;
+    // Deferred to idle time: Prettier (main thread, ~1 MB chunk on first use)
+    // used to run the moment a slide opened — on the slide-switch critical
+    // path — and its result autosaved, which moved the deck signature and
+    // recompiled the whole deck. Now it waits until the switch has settled,
+    // and a slide only passed through during fast travel is never formatted.
     let cancelled = false;
-    (async () => {
+    let idle: number | null = null;
+    const run = async () => {
+      if (cancelled) return;
+      busyRef.current = path;
       const formatted = await formatTsx(content);
+      if (cancelled) {
+        busyRef.current = null;
+        return;
+      }
       if (formatted !== content) apply(formatted);
-      if (!cancelled) doneRef.current.add(path);
+      doneRef.current.add(path);
       busyRef.current = null;
-    })();
+    };
+    const timer = setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(() => void run(), { timeout: 1500 });
+      else void run();
+    }, 350);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      if (idle !== null && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idle);
     };
   }, [path, content, apply]);
 }
@@ -266,12 +283,37 @@ export const CodePane = memo(function CodePane(props: {
 
   const cmTheme: "dark" | "light" = uiTheme === "light" ? "light" : "dark";
 
+  /* ONE CodeMirror instance serves the Slide, Notes and Theme tabs — the
+     document key (file path) swaps EditorStates inside it, so a slide
+     switch is a state swap, not an editor rebuild (see CmEditor). The body
+     stays mounted while the pane is collapsed (inert), so expanding it
+     costs nothing and keeps every per-file cursor/scroll. */
+  const textTab = tab === "slide" || tab === "notes" || tab === "theme";
+  const textPath = tab === "slide" ? slidePath : tab === "notes" ? notesPath : tab === "theme" ? "theme.css" : "";
+  const textBuffer = textPath ? buffers[textPath] : undefined;
+  const textPathRef = useRef(textPath);
+  textPathRef.current = textPath;
+  const onTextChange = useCallback((v: string) => {
+    const p = textPathRef.current;
+    if (p) changeRef.current(p, v);
+  }, []);
+  const onCreateEditor = useCallback((view: EditorView) => {
+    viewRef.current = view;
+  }, []);
+
   return (
     <section className={`ss-codepane ${props.minimized ? "min" : ""} ${props.side ? "side" : ""}`}>
       <div className="ss-codepane-head">
         <div className="ss-code-tabs">
           {tabs.map((t) => (
-            <button key={t.key} className={`ss-code-tab ${tab === t.key ? "on" : ""}`} onClick={() => props.onTab(t.key)}>
+            <button
+              key={t.key}
+              className={`ss-code-tab ${tab === t.key ? "on" : ""}`}
+              onClick={() => {
+                props.onTab(t.key);
+                if (props.minimized) props.onToggleMinimize(); // a tab on the collapsed bar opens the pane
+              }}
+            >
               {t.label}
               {t.badge && <span className="badge">!</span>}
             </button>
@@ -319,8 +361,7 @@ export const CodePane = memo(function CodePane(props: {
         </button>
       </div>
 
-      {!props.minimized && (
-        <>
+      <div className="ss-codepane-fold" inert={props.minimized} aria-hidden={props.minimized}>
           {slideError && (tab === "slide" || tab === "bg" || tab === "overlay") && (
             <div className="ss-error-banner">
               <span style={{ color: "var(--ss-err)", flex: "none", fontWeight: 600 }}>
@@ -332,19 +373,24 @@ export const CodePane = memo(function CodePane(props: {
           )}
 
           <div className="ss-codepane-body ss-cm">
-            {tab === "slide" && sel && (
-              buffers[slidePath] === undefined ? <LoadingFile path={slidePath} error={props.fileLoadErrors[slidePath]} onRetry={() => void ensureBuffer(slidePath)} /> : <CmEditor
-                value={buffers[slidePath] ?? ""}
-                theme={cmTheme}
-                lang="tsx"
-                pasteFormatExt={pasteFormatExt}
-                onChange={(v) => onBufferChange(slidePath, v)}
-                onCreateEditor={(view) => {
-                  viewRef.current = view;
-                }}
-              />
+            {textTab && textPath && (
+              <div className="ss-cm-stack">
+                <CmEditor
+                  docKey={textPath}
+                  value={textBuffer ?? ""}
+                  readOnly={textBuffer === undefined}
+                  theme={cmTheme}
+                  lang={tab === "slide" ? "tsx" : "plain"}
+                  pasteFormatExt={tab === "slide" ? pasteFormatExt : undefined}
+                  onChange={onTextChange}
+                  onCreateEditor={onCreateEditor}
+                />
+                {textBuffer === undefined && (
+                  <LoadingFile overlay path={textPath} error={props.fileLoadErrors[textPath]} onRetry={() => void ensureBuffer(textPath)} />
+                )}
+              </div>
             )}
-            {tab === "slide" && !sel && <EmptyPane text="Select a slide in the filmstrip" />}
+            {textTab && !textPath && <EmptyPane text={tab === "notes" ? "Select a slide to edit its notes" : "Select a slide in the filmstrip"} />}
 
             {tab === "bg" && (
               <SourceEditor
@@ -387,29 +433,9 @@ export const CodePane = memo(function CodePane(props: {
               />
             )}
 
-            {tab === "notes" && sel && (
-              buffers[notesPath] === undefined ? <LoadingFile path={notesPath} error={props.fileLoadErrors[notesPath]} onRetry={() => void ensureBuffer(notesPath)} /> : <CmEditor
-                value={buffers[notesPath] ?? ""}
-                theme={cmTheme}
-                lang="plain"
-                onChange={(v) => onBufferChange(notesPath, v)}
-              />
-            )}
-            {tab === "notes" && !sel && <EmptyPane text="Select a slide to edit its notes" />}
-
             {tab === "assets" && <AssetsTab deckId={deckId} version={props.version} onAssetsChanged={props.onAssetsChanged} onFilesChanged={props.onFilesChanged} />}
-
-            {tab === "theme" && (
-              buffers["theme.css"] === undefined ? <LoadingFile path="theme.css" error={props.fileLoadErrors["theme.css"]} onRetry={() => void ensureBuffer("theme.css")} /> : <CmEditor
-                value={buffers["theme.css"] ?? ""}
-                theme={cmTheme}
-                lang="plain"
-                onChange={(v) => onBufferChange("theme.css", v)}
-              />
-            )}
           </div>
-        </>
-      )}
+      </div>
     </section>
   );
 });
@@ -422,8 +448,13 @@ function EmptyPane({ text }: { text: string }) {
   );
 }
 
-function LoadingFile({ path, error, onRetry }: { path: string; error?: string; onRetry: () => void }) {
-  return <div style={{ height: "100%", display: "grid", placeItems: "center", gap: 8 }}><span className="ss-label">{error ? `${path}: ${error}` : `Loading ${path}…`}</span>{error && <button className="ss-btn" onClick={onRetry}>Retry</button>}</div>;
+function LoadingFile({ path, error, onRetry, overlay = false }: { path: string; error?: string; onRetry: () => void; overlay?: boolean }) {
+  return (
+    <div className={overlay ? "ss-cm-loading" : undefined} style={overlay ? undefined : { height: "100%", display: "grid", placeItems: "center", gap: 8 }}>
+      <span className="ss-label">{error ? `${path}: ${error}` : `Loading ${path}…`}</span>
+      {error && <button className="ss-btn" onClick={onRetry}>Retry</button>}
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -628,6 +659,7 @@ export default function ${name.replace(/[^\w]/g, "") || "Overlay"}() {
       <div className="ss-cm" style={{ flex: 1 }}>
         {effective?.type === "code" && codePath ? (
     props.buffers[codePath] === undefined ? <LoadingFile path={codePath} error={props.fileLoadErrors[codePath]} onRetry={() => void props.ensureBuffer(codePath)} /> : <CmEditor
+            docKey={codePath}
             value={props.buffers[codePath] ?? ""}
             theme={props.cmTheme}
             lang="tsx"

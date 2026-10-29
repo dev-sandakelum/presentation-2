@@ -1011,11 +1011,29 @@ async function handleCapture(req) {
 
 /* ---------------- messages from parent ---------------- */
 
+/* neighbour-slide images, decoded ahead of time INSIDE this document (the
+   sandboxed frame has its own cache partition — the parent cannot warm it) */
+const preloaded = new Set();
+function preloadImages(urls) {
+  if (preloaded.size > 300) preloaded.clear();
+  for (const url of urls) {
+    if (typeof url !== "string" || !url || preloaded.has(url)) continue;
+    preloaded.add(url);
+    try {
+      const img = new Image();
+      img.decoding = "async";
+      img.src = url;
+      if (img.decode) img.decode().catch(() => {});
+    } catch (e) { /* ignore */ }
+  }
+}
+
 window.addEventListener("message", (ev) => {
   const m = ev.data;
   if (!m || typeof m !== "object") return;
   if (m.type === "render") applyConfig(m);
   else if (m.type === "capture") handleCapture(m);
+  else if (m.type === "preload") preloadImages(Array.isArray(m.urls) ? m.urls.slice(0, 24) : []);
   else if (m.type === "set-step") {
     // during a transition the step belongs to the incoming slide — apply
     // it in applyChrome, after the store was reset for the new slide
