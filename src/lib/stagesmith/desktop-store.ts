@@ -29,7 +29,10 @@ import {
   DesktopFsError,
   desktopFsCapability,
   desktopAssetUrlsCapability,
+  desktopGitCapability,
   compatibilityAssetBaseUrl,
+  gitPublish as fsGitPublish,
+  gitStatus as fsGitStatus,
   fsChooseRoot,
   fsCreateDeck,
   fsDelete,
@@ -46,6 +49,8 @@ import {
   isDesktopRootCancelled,
   type DesktopChooseRootOptions,
   type DesktopDeckInfo,
+  type DesktopGitPublishResult,
+  type DesktopGitStatus,
   type DesktopRootInfo,
 } from "./desktop-fs";
 
@@ -326,6 +331,9 @@ async function walkFiles(deckId: string, dir = "", acc: WalkRow[] = [], depth = 
   for (const r of rows) {
     const path = dir ? `${dir}/${r.name}` : r.name;
     if (r.directory) {
+      // hidden folders are never part of the deck (callers drop hidden
+      // paths anyway) — and a .git holds thousands of objects not worth listing
+      if (r.name.startsWith(".")) continue;
       await walkFiles(deckId, path, acc, depth + 1);
     } else {
       acc.push({ path, size: r.size, modified: r.modified });
@@ -950,6 +958,24 @@ export async function restoreSnapshot(deckId: string, name: string): Promise<voi
   // the tree must match what is on disk now (persistDiff removed the
   // baseline-only files) — otherwise deleted files resurrect in file lists
   rec.tree = treeOfRecord(rec);
+}
+
+/* ------------------------------------------------------------------ */
+/* git (the desktop app runs git in the deck folder)                   */
+/* ------------------------------------------------------------------ */
+
+/** connected only when the folder is a repository on main — an older
+ *  desktop build without the "git" capability is simply "not connected" */
+export async function gitStatus(deckId: string): Promise<DesktopGitStatus> {
+  if (!(await desktopGitCapability())) return { connected: false, reason: "capability" };
+  return fsGitStatus(deckId);
+}
+
+export async function gitPublish(deckId: string): Promise<DesktopGitPublishResult> {
+  if (!(await desktopGitCapability())) {
+    return { ok: false, committed: false, error: "This desktop app version has no git support — update the app." };
+  }
+  return fsGitPublish(deckId);
 }
 
 /* ------------------------------------------------------------------ */

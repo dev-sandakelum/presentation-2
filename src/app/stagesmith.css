@@ -1227,22 +1227,24 @@ html[data-ss-theme="light"] .ss-remote-btn.next { color: #fff; }
 .ss-filmstrip-list::-webkit-scrollbar { width: 8px; }
 .ss-filmstrip-list::-webkit-scrollbar-thumb { border-width: 2px; }
 
-/* ---------- git button + popover (editor toolbar) ---------- */
+/* ---------- git button + popover (editor toolbar, desktop app only) ---------- */
+/* one indicator: green dot = working tree clean, amber dot = local changes */
 .ss-git-btn { position: relative; }
-.ss-git-badge {
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  background: var(--ss-acc);
-  color: var(--ss-acc-ink);
-  font: 700 10px var(--ss-fm);
-  margin-left: 2px;
+.ss-git-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ss-ok);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ss-ok) 25%, transparent);
+  flex: none;
+}
+.ss-git-btn.is-dirty .ss-git-dot,
+.ss-git-state.warn .ss-git-dot {
+  background: var(--ss-warn);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ss-warn) 25%, transparent);
 }
 .ss-git-pop {
-  width: 360px !important;
+  width: 320px !important;
   padding: 12px !important;
   border-radius: 10px !important;
   background: var(--ss-pop) !important;
@@ -1256,83 +1258,14 @@ html[data-ss-theme="light"] .ss-remote-btn.next { color: #fff; }
   animation: ss-pop-in 0.18s var(--ss-ease);
 }
 .ss-git-head { display: flex; align-items: center; gap: 8px; }
-.ss-git-head .ss-chip { height: 22px; font-size: 11px; }
-.ss-git-remote {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font: 500 12px var(--ss-fm);
-  color: var(--ss-ink2);
-}
-.ss-git-host { color: var(--ss-mut); flex: none; }
-.ss-git-slug { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ss-git-none { display: inline-flex; align-items: center; gap: 6px; color: var(--ss-warn); font: 500 12px var(--ss-fb); }
-.ss-git-summary { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--ss-mut); font: 500 11.5px var(--ss-fb); }
-.ss-git-summary > span { display: inline-flex; align-items: center; gap: 5px; }
-.ss-git-summary .ok { color: var(--ss-ok); }
-.ss-git-summary .warn { color: var(--ss-warn); }
-.ss-git-summary .err { color: var(--ss-err); }
-.ss-git-files {
-  list-style: none;
-  margin: 0;
-  padding: 6px 8px;
-  max-height: 168px;
-  overflow: auto;
-  border: 1px solid var(--ss-line);
-  border-radius: 8px;
-  background: var(--ss-panel);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.ss-git-files li { display: flex; align-items: center; gap: 8px; min-width: 0; font: 400 11.5px var(--ss-fm); color: var(--ss-ink2); }
-.ss-git-files .ss-git-more { color: var(--ss-mut); font-family: var(--ss-fb); }
-.ss-git-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ss-git-st {
-  flex: none;
-  width: 16px;
-  height: 16px;
-  display: grid;
-  place-items: center;
-  border-radius: 4px;
-  font: 700 10px var(--ss-fm);
-  background: var(--ss-panel2);
-  color: var(--ss-mut);
-}
-.ss-git-st.st-m { color: var(--ss-warn); }
-.ss-git-st.st-a { color: var(--ss-ok); }
-.ss-git-st.st-d { color: var(--ss-err); }
-.ss-git-st.st-r, .ss-git-st.st-t { color: var(--ss-acc); }
-.ss-git-st.st-u { color: var(--ss-mut); }
-.ss-git-last { font: 400 11.5px var(--ss-fb); color: var(--ss-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ss-git-last code { font: 500 11px var(--ss-fm); color: var(--ss-ink2); }
+.ss-git-state { display: inline-flex; align-items: center; gap: 8px; font: 500 12px var(--ss-fb); color: var(--ss-ok); }
+.ss-git-state.warn { color: var(--ss-warn); }
 .ss-git-action { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .ss-git-action .ss-btn { flex: none; }
 .ss-git-msg { font: 400 11px var(--ss-fm); color: var(--ss-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ss-git-result {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--ss-line);
-  background: var(--ss-panel);
-  color: var(--ss-ink2);
-  font: 400 12px/1.5 var(--ss-fb);
-}
-.ss-git-result > span, .ss-git-result > svg { vertical-align: -2px; }
-.ss-git-result.ok { border-color: color-mix(in srgb, var(--ss-ok) 35%, transparent); color: var(--ss-ok); }
-.ss-git-result.warn { border-color: color-mix(in srgb, var(--ss-warn) 35%, transparent); color: var(--ss-warn); }
-.ss-git-result.err { border-color: var(--ss-errline); background: var(--ss-errbg); color: var(--ss-ink); }
-.ss-git-result code { font: 500 11px var(--ss-fm); }
-.ss-git-result details summary { cursor: pointer; font: 500 11px var(--ss-fm); color: var(--ss-mut); }
-.ss-git-result pre { margin: 6px 0 0; max-height: 140px; overflow: auto; font: 400 11px/1.5 var(--ss-fm); color: var(--ss-mut); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ss-spin { animation: ss-rot 0.9s linear infinite; }
 /* while the status is being re-read, what is on screen is the previous reading */
-.ss-git-pop[data-checking] .ss-git-summary,
-.ss-git-pop[data-checking] .ss-git-files { opacity: 0.55; transition: opacity 0.15s; }
-/* while the status is being re-read, the data on screen is the previous reading */
+.ss-git-pop[aria-busy="true"] .ss-git-state { opacity: 0.55; transition: opacity 0.15s; }
 
 /* ---------- Radix portal menus (Chassé .menu) ---------- */
 /* Radix dropdown / context menu / dialog — Chassé popover look,

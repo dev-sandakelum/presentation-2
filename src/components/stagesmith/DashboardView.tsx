@@ -1183,8 +1183,8 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* git — rendered only when this deck's folder is a repository on
-            this machine (the component hides itself otherwise) */}
+        {/* git — desktop app only, rendered when this deck's folder is a
+            repository on main (the component hides itself otherwise) */}
         <GitPanel deckId={deckId} version={version} flushSave={flushSave} />
         <button className="ss-btn" onClick={() => setQrOpen(true)} title="Open QR panel">
           <QrCode size={15} /> QR

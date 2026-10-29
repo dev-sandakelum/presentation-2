@@ -7,7 +7,7 @@ import * as transfer from "./transfer";
 import { maybeRequestWriteAccess } from "./permission";
 import { fetchJsonViaWorker } from "./fetch-worker";
 import { mapPool, firstPoolError } from "./parallel";
-import type { GitPublishResult, GitStatus } from "./git-types";
+import type { DesktopGitPublishResult, DesktopGitStatus } from "./desktop-fs";
 
 export type { DeckBundle };
 
@@ -1105,30 +1105,24 @@ export const api = {
     await j(res);
   },
 
-  /* ---------------- git (server decks of a local run) ---------------- */
+  /* ---------------- git (desktop decks only) ---------------- */
 
-  /** is this deck folder inside a git repository? Browser decks have no
-   *  file system and desktop decks belong to the Java app, so for them the
-   *  answer is "no" without a request — the toolbar button stays hidden. */
-  gitStatus: async (deckId: string): Promise<GitStatus> => {
+  /** is this deck folder a git repository on `main`? Only the desktop app
+   *  can answer (git runs in its deck folder); browser and server decks are
+   *  "not connected" without a request — the toolbar button stays hidden. */
+  gitStatus: async (deckId: string): Promise<DesktopGitStatus> => {
     const store = await deckStoreOf(deckId);
-    if (store !== "server") return { repo: false, reason: "store" };
-    const res = await fetch(`/api/decks/${encodeURIComponent(deckId)}/git`, { cache: "no-store" });
-    return j<GitStatus>(res);
+    if (store !== "desktop") return { connected: false, reason: "store" };
+    return desktop.gitStatus(deckId);
   },
 
-  /** save → stage the deck folder → commit "chasse: update <date time>" → push */
-  gitPublish: async (deckId: string): Promise<GitPublishResult> => {
+  /** save → stage the deck folder → commit "chasse: update <date time>" → push origin main */
+  gitPublish: async (deckId: string): Promise<DesktopGitPublishResult> => {
     const store = await deckStoreOf(deckId);
-    if (store !== "server") {
-      return { ok: false, committed: false, pushed: false, error: { code: "NOT_A_REPO", message: "Git is only available for decks stored on this machine." } };
+    if (store !== "desktop") {
+      return { ok: false, committed: false, error: "Git is only available in the desktop app." };
     }
-    const res = await fetch(`/api/decks/${encodeURIComponent(deckId)}/git`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "publish" }),
-    });
-    return j<GitPublishResult>(res);
+    return desktop.gitPublish(deckId);
   },
 
   /* ---------------- import / export ---------------- */
