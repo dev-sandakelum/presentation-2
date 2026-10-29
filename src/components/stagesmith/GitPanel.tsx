@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { GitBranch, RefreshCw, Upload } from "lucide-react";
+import { GitBranch, LoaderCircle, RefreshCw, Upload } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { api } from "@/lib/stagesmith/client";
 import type { DesktopGitStatus } from "@/lib/stagesmith/desktop-fs";
@@ -123,7 +123,7 @@ export const GitPanel = memo(function GitPanel({
         </div>
         <div className="ss-git-action">
           <button className="ss-btn ss-btn-acc" onClick={() => void publish()} disabled={busy} title="Save, commit the deck folder and push to origin/main">
-            <Upload size={14} className={busy ? "ss-spin" : undefined} /> {busy ? "Pushing…" : "Commit & push"}
+            {busy ? <LoaderCircle size={14} className="ss-spin" /> : <Upload size={14} />} {busy ? "Pushing…" : "Commit & push"}
           </button>
           <span className="ss-git-msg">Message: chasse: update &lt;date time&gt; (automatic)</span>
         </div>
