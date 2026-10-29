@@ -448,6 +448,21 @@ export function LibraryView({ nav, initialDecks }: { nav: SsNav; initialDecks: D
             ))}
           </div>
         )}
+
+        {/* bottom version line */}
+        <div
+          style={{
+            marginTop: 40,
+            paddingTop: 14,
+            borderTop: "1px solid var(--ss-line)",
+            textAlign: "center",
+            font: "400 11px var(--ss-fm)",
+            color: "var(--ss-mut)",
+            letterSpacing: ".04em",
+          }}
+        >
+          Chassé studio v0.2.1
+        </div>
       </main>
 
       {/* New project (folder structure at a picked location) */}
