@@ -7,6 +7,7 @@ import * as transfer from "./transfer";
 import { maybeRequestWriteAccess } from "./permission";
 import { fetchJsonViaWorker } from "./fetch-worker";
 import { mapPool, firstPoolError } from "./parallel";
+import type { GitPublishResult, GitStatus } from "./git-types";
 
 export type { DeckBundle };
 
@@ -1102,6 +1103,32 @@ export const api = {
       body: JSON.stringify({ action: "restore", name }),
     });
     await j(res);
+  },
+
+  /* ---------------- git (server decks of a local run) ---------------- */
+
+  /** is this deck folder inside a git repository? Browser decks have no
+   *  file system and desktop decks belong to the Java app, so for them the
+   *  answer is "no" without a request — the toolbar button stays hidden. */
+  gitStatus: async (deckId: string): Promise<GitStatus> => {
+    const store = await deckStoreOf(deckId);
+    if (store !== "server") return { repo: false, reason: "store" };
+    const res = await fetch(`/api/decks/${encodeURIComponent(deckId)}/git`, { cache: "no-store" });
+    return j<GitStatus>(res);
+  },
+
+  /** save → stage the deck folder → commit "chasse: update <date time>" → push */
+  gitPublish: async (deckId: string): Promise<GitPublishResult> => {
+    const store = await deckStoreOf(deckId);
+    if (store !== "server") {
+      return { ok: false, committed: false, pushed: false, error: { code: "NOT_A_REPO", message: "Git is only available for decks stored on this machine." } };
+    }
+    const res = await fetch(`/api/decks/${encodeURIComponent(deckId)}/git`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "publish" }),
+    });
+    return j<GitPublishResult>(res);
   },
 
   /* ---------------- import / export ---------------- */

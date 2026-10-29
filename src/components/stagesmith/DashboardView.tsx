@@ -25,6 +25,7 @@ import { Filmstrip } from "./Filmstrip";
 import { PreviewPane } from "./PreviewPane";
 import { CodePane, type CodeTab, type GotoError } from "./CodePane";
 import { QrPanel } from "./QrPanel";
+import { GitPanel } from "./GitPanel";
 import { BrandLogo } from "./BrandLogo";
 import { SplashVeil } from "./LoadingScreen";
 import { useSync } from "@/hooks/useSync";
@@ -477,6 +478,18 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
       });
     },
   });
+
+  /** write every pending buffer before a git commit — Ctrl+S semantics,
+   *  then wait (bounded) until the dirty set is empty */
+  const flushSave = useCallback(async () => {
+    if (!Object.values(dirtyRef.current).some(Boolean)) return;
+    save.saveNow();
+    const t0 = Date.now();
+    while (Date.now() - t0 < 10_000) {
+      if (!Object.values(dirtyRef.current).some(Boolean)) return;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }, [save]);
 
   const onBufferChange = useCallback(
     (path: string, content: string) => {
@@ -1170,6 +1183,9 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
           </DropdownMenuContent>
         </DropdownMenu>
 
+        {/* git — rendered only when this deck's folder is a repository on
+            this machine (the component hides itself otherwise) */}
+        <GitPanel deckId={deckId} version={version} flushSave={flushSave} />
         <button className="ss-btn" onClick={() => setQrOpen(true)} title="Open QR panel">
           <QrCode size={15} /> QR
         </button>
