@@ -15,7 +15,7 @@ import {
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Copy, GripVertical, Moon, Plus, Sun, Trash2, TriangleAlert } from "lucide-react";
+import { Copy, GripVertical, Moon, Plus, Sparkles, Sun, Trash2, TriangleAlert } from "lucide-react";
 import type { DeckJson, ThemeMode } from "@/lib/stagesmith/types";
 import { LiveThumb } from "./LiveThumb";
 import { resolveCode } from "./StageFrame";
@@ -56,6 +56,10 @@ export const Filmstrip = memo(function Filmstrip(props: {
   onAdd: (opts: { template?: string; label?: string; position?: number }) => void;
   /** fix-list item 4: badge click → open slide on first error line */
   onJumpToError: (id: string, line: number, col: number) => void;
+  /** AI: rewrite this slide (context menu) */
+  onAi?: (id: string) => void;
+  /** AI: add a new slide written by the model ("+" menu) */
+  onAddAi?: () => void;
 }) {
   const { deck, deckId, selId } = props;
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -153,7 +157,7 @@ export const Filmstrip = memo(function Filmstrip(props: {
     <aside className="ss-filmstrip">
       <div className="ss-filmstrip-head">
         <span className="ss-label">Slides — {deck.slides.length}</span>
-        <AddSlideButton onAdd={props.onAdd} count={deck.slides.length} />
+        <AddSlideButton onAdd={props.onAdd} onAddAi={props.onAddAi} count={deck.slides.length} />
       </div>
       <div className="ss-filmstrip-list ss-scroll">
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
@@ -177,6 +181,7 @@ export const Filmstrip = memo(function Filmstrip(props: {
                 onRename={props.onRename}
                 onSetTheme={props.onSetTheme}
                 onJumpToError={props.onJumpToError}
+                onAi={props.onAi}
                 onThumbError={onThumbError}
               />
             ))}
@@ -194,9 +199,11 @@ export const Filmstrip = memo(function Filmstrip(props: {
 
 function AddSlideButton({
   onAdd,
+  onAddAi,
   count,
 }: {
   onAdd: (opts: { template?: string; label?: string; position?: number }) => void;
+  onAddAi?: () => void;
   count: number;
 }) {
   return (
@@ -219,6 +226,11 @@ function AddSlideButton({
             <Plus size={13} /> {label}
           </DropdownMenuItem>
         ))}
+        {onAddAi && (
+          <DropdownMenuItem onClick={onAddAi}>
+            <Sparkles size={13} /> Write with AI…
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -242,6 +254,7 @@ const SortableThumb = memo(function SortableThumb(props: {
   onRename: (id: string, label: string) => void;
   onSetTheme: (id: string, theme: ThemeMode | null) => void;
   onJumpToError: (id: string, line: number, col: number) => void;
+  onAi?: (id: string) => void;
   onThumbError: (id: string, message: string) => void;
 }) {
   const { entry, deckId, deck, index, selected, error } = props;
@@ -400,6 +413,11 @@ const SortableThumb = memo(function SortableThumb(props: {
           <ContextMenuItem onClick={onDuplicate}>
             <Copy size={13} /> Duplicate
           </ContextMenuItem>
+          {props.onAi && (
+            <ContextMenuItem onClick={() => props.onAi?.(entry.id)}>
+              <Sparkles size={13} /> Rewrite with AI…
+            </ContextMenuItem>
+          )}
           <ContextMenuSub>
             <ContextMenuSubTrigger>Slide theme</ContextMenuSubTrigger>
             <ContextMenuSubContent>

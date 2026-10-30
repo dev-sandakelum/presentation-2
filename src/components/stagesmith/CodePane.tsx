@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, memo } from "react";
 import dynamic from "next/dynamic";
 import type { EditorView } from "@codemirror/view";
-import { AlertTriangle, Braces, ChevronsDown, ChevronsUp, Copy, FilePlus2, PanelBottom, PanelRight, Save, Trash2, Upload, WandSparkles } from "lucide-react";
+import { AlertTriangle, Braces, ChevronsDown, ChevronsUp, Copy, FilePlus2, PanelBottom, PanelRight, Save, Sparkles, Trash2, Upload, WandSparkles } from "lucide-react";
+import type { AiTarget } from "./AiDialog";
 import type { DeckJson, FileRow, SlideEntry, Source } from "@/lib/stagesmith/types";
 import { api, assetLoadFailureReason, isTransientLoadError, resolveAssetUrl } from "@/lib/stagesmith/client";
 import { codeFileOptions } from "@/lib/stagesmith/file-tree";
@@ -113,6 +114,8 @@ export const CodePane = memo(function CodePane(props: {
   onToggleSide: () => void;
   /** fix-list item 4: open this slide with the cursor on the error line */
   gotoError: GotoError | null;
+  /** AI: edit the file open in the editor (slide / bg / overlay / theme) */
+  onAi?: (target: AiTarget) => void;
 }) {
   const { deckId, deck, sel, tab, buffers, onBufferChange, ensureBuffer } = props;
   const { toast } = useToast();
@@ -283,6 +286,17 @@ export const CodePane = memo(function CodePane(props: {
 
   const cmTheme: "dark" | "light" = uiTheme === "light" ? "light" : "dark";
 
+  /** the AI dialog edits whatever file the editor shows (not notes / assets) */
+  const aiKind = tab === "slide" || tab === "bg" || tab === "overlay" || tab === "theme" ? tab : null;
+  const openAi = () => {
+    const path = activeFileRef.current;
+    if (!aiKind || !path) {
+      toast({ title: "Open a code file first", description: "Pick a slide, a bg/overlay file or the theme." });
+      return;
+    }
+    props.onAi?.({ kind: aiKind, path, slideId: aiKind === "slide" ? sel?.id : undefined, mode: "edit" });
+  };
+
   /* ONE CodeMirror instance serves the Slide, Notes and Theme tabs — the
      document key (file path) swaps EditorStates inside it, so a slide
      switch is a state swap, not an editor rebuild (see CmEditor). The body
@@ -330,6 +344,11 @@ export const CodePane = memo(function CodePane(props: {
             {slideError && tab === "slide" && (
               <button className="ss-btn" style={{ height: 26, padding: "0 10px", fontSize: 12 }} onClick={copyFix} title="Copy slide code + error as an AI fix prompt">
                 <WandSparkles size={13} /> Copy fix prompt
+              </button>
+            )}
+            {props.onAi && aiKind && (
+              <button className="ss-btn" style={{ height: 26, padding: "0 10px", fontSize: 12 }} onClick={openAi} title="Edit or rewrite this file with AI">
+                <Sparkles size={13} /> AI
               </button>
             )}
             {(tab === "slide" || tab === "bg" || tab === "overlay") && (

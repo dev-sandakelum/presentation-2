@@ -24,6 +24,7 @@ import { AccessChip } from "./AccessBanner";
 import { Filmstrip } from "./Filmstrip";
 import { PreviewPane } from "./PreviewPane";
 import { CodePane, type CodeTab, type GotoError } from "./CodePane";
+import { AiDialog, type AiTarget } from "./AiDialog";
 import { QrPanel } from "./QrPanel";
 import { GitPanel } from "./GitPanel";
 import { BrandLogo } from "./BrandLogo";
@@ -134,6 +135,8 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   const [qrOpen, setQrOpen] = useState(false);
   const [snapshots, setSnapshots] = useState<string[]>([]);
   const [gotoError, setGotoError] = useState<GotoError | null>(null);
+  /** the file the AI dialog is working on (null = closed) */
+  const [aiTarget, setAiTarget] = useState<AiTarget | null>(null);
   /** deck missing from every store (wrong browser profile / deleted) */
   const [notFound, setNotFound] = useState(false);
   /** transient load failure (network / server hiccup) — Retry-able */
@@ -918,6 +921,58 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     [deckId, toast],
   );
 
+  /* ---------- AI (AI_FEATURE_PLAN.md phase 1): generate / edit ONE file ---------- */
+  const openAi = useCallback(
+    (target: AiTarget) => {
+      void ensureBuffer(target.path);
+      setAiTarget(target);
+    },
+    [ensureBuffer],
+  );
+  /** filmstrip context menu — rewrite that slide */
+  const aiRewriteSlide = useCallback(
+    (slideId: string) => {
+      select(slideId);
+      setTab("slide");
+      openAi({ kind: "slide", path: `slides/${slideId}.tsx`, slideId, mode: "edit" });
+    },
+    [select, openAi],
+  );
+  /** filmstrip "+" menu — a new slide written by the model */
+  const addAiSlide = useCallback(async () => {
+    try {
+      const before = new Set(slidesRef.current.map((s) => s.id));
+      const d = await api.addSlide(deckId, { template: "section", label: "New slide", position: slidesRef.current.length });
+      applyDeck(d);
+      const added = d.slides.find((s) => !before.has(s.id));
+      if (!added) return;
+      setSelId(added.id);
+      setTab("slide");
+      openAi({ kind: "slide", path: `slides/${added.id}.tsx`, slideId: added.id, mode: "generate" });
+    } catch (e) {
+      toast({ title: "Could not add slide", description: (e as Error).message, variant: "destructive" });
+    }
+  }, [deckId, applyDeck, openAi, toast]);
+  /** the dialog's result → the editor buffer, so autosave, undo and all three
+   *  deck stores behave exactly as for a typed edit */
+  const applyAi = useCallback(
+    async (target: AiTarget, code: string) => {
+      await ensureBuffer(target.path);
+      // the loaded buffer lands in state on the next render — wait for it
+      for (let i = 0; i < 40 && buffersRef.current[target.path] === undefined; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (buffersRef.current[target.path] === undefined) throw new Error(`${target.path} did not load`);
+      onBufferChange(target.path, code);
+      if (target.slideId) {
+        setSelId(target.slideId);
+        setTab("slide");
+      }
+      void refreshSnapshots();
+    },
+    [ensureBuffer, onBufferChange, refreshSnapshots],
+  );
+
   // warm the neighbours' source files in idle time so the editor opens
   // next/previous instantly (their modules are warmed by the preview pane)
   useEffect(() => {
@@ -1231,6 +1286,8 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
           onSetTheme={setSlideTheme}
           onAdd={addSlideFrom}
           onJumpToError={jumpToError}
+          onAi={aiRewriteSlide}
+          onAddAi={addAiSlide}
         />
         {/* side mode is suspended while minimized — the min bar keeps its
             familiar bottom-dock shape and the preview reclaims full width */}
@@ -1297,9 +1354,20 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
             gotoError={gotoError}
             side={codeSide}
             onToggleSide={toggleCodeSide}
+            onAi={openAi}
           />
         </div>
       </div>
+
+      <AiDialog
+        target={aiTarget}
+        onClose={() => setAiTarget(null)}
+        deckId={deckId}
+        deck={deck}
+        themeCss={themeCss}
+        current={aiTarget ? buffers[aiTarget.path] : undefined}
+        onApply={applyAi}
+      />
 
       {/* editor boot gate — the branded loading screen stays over the editor
           until the deck + selected slide file + its module are in, with a

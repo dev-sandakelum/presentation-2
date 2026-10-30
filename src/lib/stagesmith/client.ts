@@ -468,6 +468,26 @@ function promoteQueued(key: string, priority: ModulePriority): void {
 }
 
 /**
+ * One stateless compile of `path` with `overrides` laid over the deck's
+ * files and the live editor buffers — store-aware like resolveModule, but
+ * uncached and never touching the module cache. Used to check AI-written
+ * code before it enters the editor (src/lib/ai/client.ts).
+ */
+export async function compileCheck(deckId: string, path: string, overrides: Record<string, string>): Promise<{ ok: boolean; error: string | null }> {
+  const merged = { ...(liveCompileOverrides.get(deckId) ?? {}), ...overrides };
+  const store = await deckStoreOf(deckId);
+  let data: { ok: boolean; error?: string };
+  if (store === "desktop" || store === "browser") {
+    const rec = store === "desktop" ? await desktop.getRecord(deckId) : await local.getRecord(deckId);
+    if (!rec) throw new Error("Deck not found");
+    data = await compilePost({ files: { ...rec.files, ...merged }, entry: path });
+  } else {
+    data = await compilePost({ deckId, entry: path, overrides: merged });
+  }
+  return { ok: data.ok, error: data.ok ? null : data.error || "Compile failed" };
+}
+
+/**
  * Resolve a deck layer (slide/bg/overlay) to a loadable module.
  * Server decks → stateless POST /api/compile with the live overrides.
  * Browser/desktop decks → stateless POST /api/compile with the whole file

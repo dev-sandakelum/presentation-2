@@ -1,0 +1,345 @@
+"use client";
+
+import * as React from "react";
+import { ExternalLink, Loader2, Sparkles, X } from "lucide-react";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import type { DeckJson } from "@/lib/stagesmith/types";
+import { SLIDE_TEMPLATES } from "@/lib/stagesmith/templates";
+import type { AiKind } from "@/lib/ai/types";
+import { AiTaskError, buildBrief, getAiKey, runAiTask, setAiKey, type AiTaskResult } from "@/lib/ai/client";
+import { useToast } from "@/hooks/use-toast";
+
+/** what the dialog works on — one file of the deck */
+export interface AiTarget {
+  kind: AiKind;
+  /** deck-relative path, e.g. "slides/s03.tsx", "bg/common.tsx", "theme.css" */
+  path: string;
+  slideId?: string;
+  /** the mode the dialog opens in (the user can switch) */
+  mode: "edit" | "generate";
+}
+
+const KIND_LABEL: Record<AiKind, string> = { slide: "slide", bg: "background", overlay: "overlay", theme: "theme" };
+
+const PLACEHOLDER: Record<AiKind, { edit: string; generate: string }> = {
+  slide: {
+    edit: "e.g. Turn the bullets into a two-column comparison · Make the headline shorter · Add a step-by-step reveal",
+    generate: "What is this slide about? e.g. Three reasons our onboarding takes 2 minutes, with one line each",
+  },
+  bg: {
+    edit: "e.g. Make it calmer · Use the accent colour for the glow · Remove the grid",
+    generate: "e.g. A slow aurora in the accent colours with a faint grid and a vignette",
+  },
+  overlay: {
+    edit: "e.g. Move the footer text to the right · Drop the corner marks",
+    generate: "e.g. A thin brand frame, the deck name bottom-left and a slide counter bottom-right",
+  },
+  theme: {
+    edit: "e.g. Warmer accent · Higher contrast in light mode · Use Inter for body text",
+    generate: "Describe the look: e.g. Deep navy, electric lime accent, geometric sans headlines",
+  },
+};
+
+/**
+ * <AiDialog> — generate or edit ONE file (slide / background / overlay /
+ * theme) with the free Groq model (AI_FEATURE_PLAN.md phase 1). The result
+ * goes back through onApply into the editor buffer; a snapshot is taken
+ * before the first call so one restore undoes it.
+ */
+export function AiDialog({
+  target,
+  onClose,
+  deckId,
+  deck,
+  themeCss,
+  current,
+  onApply,
+}: {
+  target: AiTarget | null;
+  onClose: () => void;
+  deckId: string;
+  deck: DeckJson | null;
+  themeCss: string;
+  /** the target file's current contents (undefined while loading) */
+  current: string | undefined;
+  onApply: (target: AiTarget, code: string, result: AiTaskResult | null) => Promise<void> | void;
+}) {
+  const { toast } = useToast();
+  const open = target !== null;
+  const kind: AiKind = target?.kind ?? "slide";
+  const [mode, setMode] = React.useState<"edit" | "generate">("edit");
+  const [instruction, setInstruction] = React.useState("");
+  const [layout, setLayout] = React.useState("bullets");
+  const [style, setStyle] = React.useState("");
+  const [key, setKey] = React.useState("");
+  const [showKey, setShowKey] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [status, setStatus] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const [failedCode, setFailedCode] = React.useState<string | null>(null);
+  const abortRef = React.useRef<AbortController | null>(null);
+  const textRef = React.useRef<HTMLTextAreaElement | null>(null);
+
+  // reset per target
+  React.useEffect(() => {
+    if (!target) return;
+    setMode(target.mode);
+    setInstruction("");
+    setError(null);
+    setFailedCode(null);
+    setStatus("");
+    const k = getAiKey();
+    setKey(k);
+    setShowKey(!k);
+    requestAnimationFrame(() => textRef.current?.focus());
+  }, [target]);
+
+  const hasCurrent = current !== undefined && current.trim().length > 0;
+  const needsCurrent = mode === "edit";
+  const loading = open && current === undefined;
+  const canRun = open && !busy && !loading && (!needsCurrent || hasCurrent) && (mode === "generate" || instruction.trim().length > 0);
+
+  const close = () => {
+    if (busy) {
+      abortRef.current?.abort();
+      return;
+    }
+    onClose();
+  };
+
+  const run = async () => {
+    if (!target || !canRun) return;
+    setBusy(true);
+    setError(null);
+    setFailedCode(null);
+    setAiKey(key);
+    const ac = new AbortController();
+    abortRef.current = ac;
+    try {
+      const r = await runAiTask({
+        deckId,
+        kind: target.kind,
+        path: target.path,
+        mode,
+        brief: buildBrief(deck, themeCss, style),
+        instruction: instruction.trim(),
+        current: mode === "edit" ? current : undefined,
+        layout: target.kind === "slide" ? layout : undefined,
+        onStatus: setStatus,
+        signal: ac.signal,
+      });
+      await onApply(target, r.code, r);
+      toast({
+        title: mode === "edit" ? `${KIND_LABEL[target.kind]} updated by AI` : `${KIND_LABEL[target.kind]} generated by AI`,
+        description: `${r.attempts} call${r.attempts === 1 ? "" : "s"} · ${r.usage.totalTokens} tokens · ${r.snapshot ? `snapshot ${r.snapshot} taken first` : "no snapshot"}`,
+      });
+      onClose();
+    } catch (e) {
+      const err = e as Error;
+      setError(err.message || "AI request failed.");
+      if (e instanceof AiTaskError && e.code) setFailedCode(e.code);
+    } finally {
+      abortRef.current = null;
+      setBusy(false);
+      setStatus("");
+    }
+  };
+
+  const applyAnyway = async () => {
+    if (!target || !failedCode) return;
+    await onApply(target, failedCode, null);
+    toast({ title: "Applied with errors", description: "The file was inserted as-is — fix it in the editor." });
+    onClose();
+  };
+
+  const title = target
+    ? mode === "edit"
+      ? `Edit ${KIND_LABEL[kind]} with AI`
+      : `Generate ${KIND_LABEL[kind]} with AI`
+    : "AI";
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => { if (!o) close(); }}>
+      <DialogContent
+        aria-modal="true"
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        style={{
+          background: "var(--ss-pop, #171522)",
+          borderColor: "var(--ss-line, rgba(128,128,128,.25))",
+          color: "var(--ss-ink, #f2f0fa)",
+          borderRadius: 16,
+          maxWidth: 560,
+          gap: 14,
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+          <DialogTitle style={{ color: "var(--ss-ink, #f2f0fa)", font: "italic 600 18px var(--ss-fbrand, Georgia, serif)", flex: 1, display: "flex", alignItems: "center", gap: 8 }}>
+            <Sparkles size={16} style={{ color: "var(--ss-acc)" }} /> {title}
+          </DialogTitle>
+          <button
+            type="button"
+            aria-label={busy ? "Cancel" : "Close"}
+            onClick={close}
+            style={{ appearance: "none", background: "transparent", border: 0, cursor: "pointer", color: "var(--ss-mut, #9894b0)", padding: 4, borderRadius: 6, display: "inline-flex" }}
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        <div style={{ font: "400 13px/1.65 var(--ss-fb, -apple-system, 'Segoe UI', sans-serif)", color: "var(--ss-ink2, #c9c6dd)", display: "grid", gap: 12 }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+            <span className="ss-label" style={{ marginRight: 4 }}>{target?.path}</span>
+            <div style={{ flex: 1 }} />
+            <button type="button" className={`ss-btn ${mode === "edit" ? "ss-btn-acc" : ""}`} disabled={busy} onClick={() => setMode("edit")} style={{ height: 26, padding: "0 10px", fontSize: 12 }}>
+              Edit current
+            </button>
+            <button type="button" className={`ss-btn ${mode === "generate" ? "ss-btn-acc" : ""}`} disabled={busy} onClick={() => setMode("generate")} style={{ height: 26, padding: "0 10px", fontSize: 12 }}>
+              Write new
+            </button>
+          </div>
+
+          {mode === "generate" && kind === "slide" && (
+            <div style={{ display: "grid", gap: 6 }}>
+              <label className="ss-label">Layout</label>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {SLIDE_TEMPLATES.map((t) => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    className={`ss-btn ${layout === t.key ? "ss-btn-acc" : ""}`}
+                    disabled={busy}
+                    onClick={() => setLayout(t.key)}
+                    style={{ height: 26, padding: "0 10px", fontSize: 12 }}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div style={{ display: "grid", gap: 6 }}>
+            <label className="ss-label" htmlFor="ss-ai-instruction">
+              {mode === "edit" ? "What should change?" : "What should it be?"}
+            </label>
+            <textarea
+              id="ss-ai-instruction"
+              ref={textRef}
+              className="ss-input"
+              rows={4}
+              value={instruction}
+              disabled={busy}
+              placeholder={PLACEHOLDER[kind][mode]}
+              onChange={(e) => setInstruction(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                  e.preventDefault();
+                  void run();
+                }
+              }}
+              style={{ width: "100%", resize: "vertical", font: "400 13px/1.5 var(--ss-fb)", padding: "8px 10px", minHeight: 84 }}
+            />
+            {mode === "edit" && loading && <span style={{ color: "var(--ss-mut)", fontSize: 12 }}>Loading the current file…</span>}
+            {mode === "edit" && !loading && !hasCurrent && (
+              <span style={{ color: "var(--ss-warn, #ffc77a)", fontSize: 12 }}>The file is empty — switch to “Write new”.</span>
+            )}
+          </div>
+
+          <div style={{ display: "grid", gap: 6 }}>
+            <label className="ss-label" htmlFor="ss-ai-style">Style note (optional)</label>
+            <input
+              id="ss-ai-style"
+              className="ss-input"
+              value={style}
+              disabled={busy}
+              placeholder="e.g. minimal, lots of air, one idea per slide"
+              onChange={(e) => setStyle(e.target.value)}
+              style={{ width: "100%" }}
+            />
+          </div>
+
+          <div style={{ display: "grid", gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => setShowKey((v) => !v)}
+              style={{ appearance: "none", background: "transparent", border: 0, padding: 0, cursor: "pointer", textAlign: "left", font: "500 11px var(--ss-fm)", color: key ? "var(--ss-mut)" : "var(--ss-warn, #ffc77a)" }}
+            >
+              {key ? (showKey ? "Groq API key ▾" : "Groq API key · set ▸") : "Groq API key · needed ▾"}
+            </button>
+            {showKey && (
+              <>
+                <input
+                  className="ss-input"
+                  type="password"
+                  value={key}
+                  disabled={busy}
+                  autoComplete="off"
+                  placeholder="gsk_…"
+                  aria-label="Groq API key"
+                  onChange={(e) => setKey(e.target.value)}
+                  onBlur={() => setAiKey(key)}
+                  style={{ width: "100%" }}
+                />
+                <span style={{ color: "var(--ss-mut)", fontSize: 12 }}>
+                  Free at{" "}
+                  <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer" style={{ color: "var(--ss-acc)", display: "inline-flex", alignItems: "center", gap: 3 }}>
+                    console.groq.com <ExternalLink size={11} />
+                  </a>
+                  . Stays in this browser and is sent only with your own requests. The free tier allows roughly one slide per minute.
+                </span>
+              </>
+            )}
+          </div>
+
+          {(busy || status) && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ss-mut)", fontSize: 12 }} aria-live="polite">
+              <Loader2 size={13} style={{ animation: "ss-spin 1s linear infinite" }} /> {status || "Working…"}
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              style={{
+                font: "400 12px/1.5 var(--ss-fb)",
+                color: "#ff9a8f",
+                background: "rgba(196, 43, 28, .12)",
+                border: "1px solid rgba(196, 43, 28, .3)",
+                borderRadius: 10,
+                padding: "8px 12px",
+                whiteSpace: "pre-wrap",
+                maxHeight: 160,
+                overflow: "auto",
+              }}
+            >
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", alignItems: "center" }}>
+          <span style={{ flex: 1, color: "var(--ss-mut)", fontSize: 11 }}>A snapshot is taken first — Snapshots menu restores it.</span>
+          <button type="button" className="ss-btn" onClick={close} style={{ cursor: "pointer" }}>
+            {busy ? "Cancel" : "Close"}
+          </button>
+          {failedCode && !busy && (
+            <button type="button" className="ss-btn" onClick={() => void applyAnyway()} title="Insert the model's last answer even though it has errors">
+              Apply anyway
+            </button>
+          )}
+          <button
+            type="button"
+            className="ss-btn ss-btn-acc"
+            disabled={!canRun}
+            onClick={() => void run()}
+            title="Ctrl+Enter"
+            style={{ cursor: canRun ? "pointer" : busy ? "wait" : "not-allowed" }}
+          >
+            {busy ? <Loader2 size={13} style={{ animation: "ss-spin 1s linear infinite" }} /> : <Sparkles size={13} />}
+            {error ? "Retry" : mode === "edit" ? "Rewrite" : "Generate"}
+          </button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
