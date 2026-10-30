@@ -1,5 +1,5 @@
 import { handleAiRequest } from "@/lib/ai/generate";
-import { providerFromEnv } from "@/lib/ai/providers";
+import { resolveAiCall } from "@/lib/ai/server";
 
 /**
  * POST /api/ai/generate — one stateless model call (AI_FEATURE_PLAN.md §3).
@@ -15,22 +15,15 @@ import { providerFromEnv } from "@/lib/ai/providers";
  * offline mock provider (tests, demos without a key).
  */
 export async function POST(req: Request) {
-  const provider = providerFromEnv();
-  const headerKey = (req.headers.get("x-ai-key") ?? "").trim();
-  const apiKey = headerKey || (process.env.GROQ_API_KEY ?? "").trim();
-  if (provider.needsKey && !apiKey) {
-    return Response.json(
-      { ok: false, status: 401, error: "No Groq API key. Add your free key (console.groq.com) in the AI panel." },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const call = resolveAiCall(req);
+  if (call instanceof Response) return call;
   let body: unknown;
   try {
     body = await req.json();
   } catch {
     return Response.json({ ok: false, status: 400, error: "Bad JSON body." }, { status: 400 });
   }
-  const result = await handleAiRequest(body, provider, apiKey, req.signal);
+  const result = await handleAiRequest(body, call.provider, call.apiKey, req.signal);
   return Response.json(result, {
     status: result.ok ? 200 : result.status,
     headers: { "Cache-Control": "no-store" },

@@ -223,14 +223,36 @@ export default function CommonOverlay() {
  * the instruction; repair → a known-good file. Set `MOCK_AI_BROKEN=1` to
  * make the first generate answer a broken file (tests the repair loop).
  */
-export function mockProvider(opts: { brokenFirst?: boolean; delayMs?: number } = {}): AiProvider {
+export function mockProvider(opts: { brokenFirst?: boolean; delayMs?: number; tokensPerMinute?: number } = {}): AiProvider {
   let calls = 0;
+  const tpm = opts.tokensPerMinute || 8000;
   return {
     name: "mock",
     needsKey: false,
     async complete(req) {
       calls++;
       if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
+      if (req.json) {
+        // outline call → a plausible plan of the asked size
+        const n = Number(req.user.match(/exactly (\d+) slides/)?.[1] ?? 6);
+        const topic = (req.user.match(/Topic \/ brief: ([^\n]+)/)?.[1] ?? "The deck").slice(0, 50);
+        const slides = Array.from({ length: n }, (_, i) =>
+          i === 0
+            ? { title: topic, layout: "title", points: ["A short subtitle"], notes: "Open.", needsVisual: "none" }
+            : i === n - 1
+              ? { title: "Thank you", layout: "end", points: ["Questions?"], notes: "Close.", needsVisual: "none" }
+              : { title: `Point ${i}`, layout: i % 3 === 0 ? "quote" : "bullets", points: [`First thing about ${i}`, "Second thing", "Third thing"], notes: `Explain point ${i}.`, needsVisual: "none" },
+        );
+        const text = JSON.stringify({ title: topic, slides });
+        const promptTokens = Math.ceil((req.system.length + req.user.length) / 4);
+        const completionTokens = Math.ceil(text.length / 4);
+        return {
+          text,
+          usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+          limits: { limitTokens: tpm, remainingTokens: Math.max(0, tpm - promptTokens - completionTokens), resetTokensMs: 60_000, limitRequests: 1000, remainingRequests: 999 },
+          model: "mock",
+        };
+      }
       const user = req.user;
       const title = (user.match(/It is about: ([^\n]+)/)?.[1] ?? user.match(/Deck: "([^"]+)"/)?.[1] ?? "Untitled").slice(0, 60);
       const kind = /theme\.css/.test(req.system) ? "theme" : /BACKGROUND layer/.test(req.system) ? "bg" : /OVERLAY layer/.test(req.system) ? "overlay" : "slide";
@@ -252,7 +274,7 @@ export function mockProvider(opts: { brokenFirst?: boolean; delayMs?: number } =
       return {
         text: "```tsx\n" + text + "```",
         usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
-        limits: { limitTokens: 8000, remainingTokens: Math.max(0, 8000 - promptTokens - completionTokens), resetTokensMs: 60_000, limitRequests: 1000, remainingRequests: 999 },
+        limits: { limitTokens: tpm, remainingTokens: Math.max(0, tpm - promptTokens - completionTokens), resetTokensMs: 60_000, limitRequests: 1000, remainingRequests: 999 },
         model: "mock",
       };
     },
@@ -275,10 +297,11 @@ function mockTheme(): string {
 `;
 }
 
-/** AI_PROVIDER=mock|groq (default groq); GROQ_MODEL overrides the model */
+/** AI_PROVIDER=mock|groq (default groq); GROQ_MODEL overrides the model;
+ *  MOCK_AI_TPM raises the mock's advertised tokens-per-minute (fast verification runs) */
 export function providerFromEnv(env: Record<string, string | undefined> = process.env): AiProvider {
   if ((env.AI_PROVIDER ?? "").toLowerCase() === "mock") {
-    return mockProvider({ brokenFirst: env.MOCK_AI_BROKEN === "1", delayMs: Number(env.MOCK_AI_DELAY_MS) || 0 });
+    return mockProvider({ brokenFirst: env.MOCK_AI_BROKEN === "1", delayMs: Number(env.MOCK_AI_DELAY_MS) || 0, tokensPerMinute: Number(env.MOCK_AI_TPM) || 0 });
   }
   return groqProvider({ model: env.GROQ_MODEL, baseUrl: env.GROQ_BASE_URL });
 }

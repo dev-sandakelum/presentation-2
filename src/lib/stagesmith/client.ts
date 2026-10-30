@@ -1,6 +1,7 @@
 "use client";
 
 import type { DeckJson, DeckBundle, DeckSummary, FileRow, Source, ThemeMode } from "./types";
+import type { AiRunState } from "@/lib/ai/types";
 import * as local from "./browser-store";
 import * as desktop from "./desktop-store";
 import * as transfer from "./transfer";
@@ -983,7 +984,7 @@ export const api = {
 
   patchDeck: async (
     deckId: string,
-    patch: { title?: string; bg?: Source; overlay?: Source; settings?: Partial<DeckJson["settings"]> },
+    patch: { title?: string; bg?: Source; overlay?: Source; settings?: Partial<DeckJson["settings"]>; ai?: AiRunState | null },
   ): Promise<DeckJson> => {
     const store = await deckStoreOf(deckId);
     if (store === "desktop") return desktop.patchDeck(deckId, patch);

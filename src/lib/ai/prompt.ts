@@ -1,4 +1,4 @@
-import type { AiKind, AiRequest } from "./types";
+import { OUTLINE_LAYOUTS, type AiKind, type AiRequest, type OutlineItem, type OutlineLayout, type OutlineRequest } from "./types";
 
 /** maximum completion size per kind — keeps one call inside a minute budget */
 export const MAX_TOKENS: Record<AiKind, number> = {
@@ -207,4 +207,124 @@ export function buildPrompt(req: AiRequest, templates: PromptTemplate[]): BuiltP
   }
 
   return { system, user: parts.join("\n\n"), maxTokens: MAX_TOKENS[req.kind] };
+}
+
+/* ------------------------------------------------------------------ */
+/* phase 2: the outline call (plan §5) — one small JSON call           */
+/* ------------------------------------------------------------------ */
+
+export const OUTLINE_MIN = 3;
+export const OUTLINE_MAX = 30;
+export const OUTLINE_DEFAULT = 8;
+/** pasted source text is cut here (≈ 2K tokens) so the call stays small */
+export const OUTLINE_SOURCE_CHARS = 8000;
+
+/** Groq strict json_schema: every property required, no extras */
+export const OUTLINE_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    slides: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          layout: { type: "string", enum: [...OUTLINE_LAYOUTS] },
+          points: { type: "array", items: { type: "string" } },
+          notes: { type: "string" },
+          needsVisual: { type: "string", enum: ["none", "svg", "code-bg"] },
+        },
+        required: ["title", "layout", "points", "notes", "needsVisual"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["title", "slides"],
+  additionalProperties: false,
+};
+
+const OUTLINE_RULES = `You plan a slide deck for Chassé, a code-first presentation tool. Answer with JSON only — an object { "title": string, "slides": [ … ] } and nothing else.
+Each slide: { "title": string (≤ 8 words), "layout": one of title | section | bullets | code | quote | end, "points": string[] (0–4 key points, each ≤ 12 words — the slide text, not a script), "notes": one speaker sentence, "needsVisual": "none" | "svg" | "code-bg" }.
+Layouts: "title" opens the deck (first slide, points = one subtitle line), "section" is a divider (one big line, points empty), "bullets" is the default for content (3–4 points), "code" shows one short code snippet (points = the lines to show), "quote" is one quotation (points = [quote, attribution]), "end" closes (last slide, points = one call to action).
+Rules: exactly the number of slides asked for; first slide layout "title", last slide layout "end"; one idea per slide; concrete, specific points, no filler; stay inside the source material when one is given and never invent facts beyond it.`;
+
+export function clampOutlineCount(n: unknown): number {
+  const v = typeof n === "number" && Number.isFinite(n) ? Math.round(n) : OUTLINE_DEFAULT;
+  return Math.max(OUTLINE_MIN, Math.min(OUTLINE_MAX, v));
+}
+
+export function buildOutlinePrompt(req: OutlineRequest): BuiltPrompt & { json: { name: string; schema: Record<string, unknown> } } {
+  const count = clampOutlineCount(req.count);
+  const source = (req.source ?? "").trim().slice(0, OUTLINE_SOURCE_CHARS);
+  const parts = [
+    `Plan a deck of exactly ${count} slides.`,
+    `Topic / brief: ${req.prompt.trim()}`,
+    req.title ? `Current deck title: "${req.title}" (keep it unless the brief calls for a better one).` : "",
+    req.style ? `Style: ${req.style.trim()}` : "",
+    source ? `Source material (use it, do not go beyond it):\n${source}` : "",
+  ].filter(Boolean);
+  return {
+    system: OUTLINE_RULES,
+    user: parts.join("\n\n"),
+    maxTokens: Math.min(6000, 700 + count * 90),
+    json: { name: "deck_outline", schema: OUTLINE_SCHEMA },
+  };
+}
+
+/**
+ * Validate the model's JSON (or repair a near-miss): layouts coerced to the
+ * six keys, points trimmed and capped, first/last layout forced, count
+ * trimmed to what was asked. Throws when there is no usable list at all.
+ */
+export function parseOutline(text: string, wanted: number): { title: string; outline: OutlineItem[] } {
+  const t = text.replace(/\r\n/g, "\n").trim();
+  const body = t.match(/```[a-zA-Z0-9_-]*\n([\s\S]*?)\n```/)?.[1] ?? t;
+  const start = body.indexOf("{");
+  const end = body.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("The outline answer is not JSON.");
+  let data: unknown;
+  try {
+    data = JSON.parse(body.slice(start, end + 1));
+  } catch {
+    throw new Error("The outline answer is not valid JSON.");
+  }
+  const obj = (data && typeof data === "object" ? data : {}) as Record<string, unknown>;
+  const rawSlides = Array.isArray(obj.slides) ? obj.slides : Array.isArray(obj.outline) ? obj.outline : Array.isArray(data) ? (data as unknown[]) : [];
+  const items: OutlineItem[] = [];
+  for (const raw of rawSlides) {
+    if (!raw || typeof raw !== "object") continue;
+    const r = raw as Record<string, unknown>;
+    const title = String(r.title ?? r.label ?? "").trim().slice(0, 120);
+    if (!title) continue;
+    const layoutRaw = String(r.layout ?? "bullets").toLowerCase().trim();
+    const layout: OutlineLayout = (OUTLINE_LAYOUTS as readonly string[]).includes(layoutRaw)
+      ? (layoutRaw as OutlineLayout)
+      : /title|cover/.test(layoutRaw) ? "title" : /end|clos|thank/.test(layoutRaw) ? "end" : /quote/.test(layoutRaw) ? "quote" : /code/.test(layoutRaw) ? "code" : /section|divider/.test(layoutRaw) ? "section" : "bullets";
+    const pointsRaw = Array.isArray(r.points) ? r.points : typeof r.points === "string" ? [r.points] : [];
+    const points = pointsRaw.map((p) => String(p ?? "").trim().slice(0, 160)).filter(Boolean).slice(0, 4);
+    const notes = typeof r.notes === "string" ? r.notes.trim().slice(0, 300) : undefined;
+    const nv = String(r.needsVisual ?? "none");
+    items.push({ title, layout, points, notes: notes || undefined, needsVisual: nv === "svg" || nv === "code-bg" ? nv : "none" });
+  }
+  if (!items.length) throw new Error("The outline has no slides.");
+  const outline = items.slice(0, Math.max(OUTLINE_MIN, wanted));
+  if (outline.length > 1) {
+    outline[0].layout = "title";
+    outline[outline.length - 1].layout = "end";
+  }
+  const title = String(obj.title ?? "").trim().slice(0, 120);
+  return { title, outline };
+}
+
+/** the single-slide instruction the deck loop sends for one outline entry */
+export function slideSpecText(item: OutlineItem, index: number, outline: ReadonlyArray<Pick<OutlineItem, "title">>, deckTitle: string): string {
+  const lines = [
+    `Slide ${index + 1} of ${outline.length} in the deck "${deckTitle}".`,
+    `Title: ${item.title}`,
+    item.points.length ? `Key points (the slide's text, keep them short):\n${item.points.map((p) => `- ${p}`).join("\n")}` : "",
+    item.notes ? `Speaker note (context only, do not print it): ${item.notes}` : "",
+    `Deck outline: ${outline.map((s, i) => `${i + 1}. ${s.title}`).join(" | ")}`,
+  ].filter(Boolean);
+  return lines.join("\n");
 }

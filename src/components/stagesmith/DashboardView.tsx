@@ -9,6 +9,7 @@ import {
   Presentation,
   QrCode,
   Redo2,
+  Sparkles,
   Sun,
   Undo2,
   BookOpen,
@@ -25,6 +26,7 @@ import { Filmstrip } from "./Filmstrip";
 import { PreviewPane } from "./PreviewPane";
 import { CodePane, type CodeTab, type GotoError } from "./CodePane";
 import { AiDialog, type AiTarget } from "./AiDialog";
+import { AiDeckDialog } from "./AiDeckDialog";
 import { QrPanel } from "./QrPanel";
 import { GitPanel } from "./GitPanel";
 import { BrandLogo } from "./BrandLogo";
@@ -137,6 +139,8 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   const [gotoError, setGotoError] = useState<GotoError | null>(null);
   /** the file the AI dialog is working on (null = closed) */
   const [aiTarget, setAiTarget] = useState<AiTarget | null>(null);
+  /** deck generation wizard (Phase 2) */
+  const [aiDeckOpen, setAiDeckOpen] = useState(false);
   /** deck missing from every store (wrong browser profile / deleted) */
   const [notFound, setNotFound] = useState(false);
   /** transient load failure (network / server hiccup) — Retry-able */
@@ -330,6 +334,10 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     if (initialBundle?.deck && initialBundle.deck.id === deckId) {
       setSelId((prev) => (prev && initialBundle.deck.slides.some((s) => s.id === prev) ? prev : initialBundle.deck.slides[0]?.id ?? null));
       refreshSnapshots();
+      // if a deck generation was in progress (tab closed mid-run), offer to resume
+      if (initialBundle.deck.ai?.status === "running" || initialBundle.deck.ai?.status === "paused") {
+        setTimeout(() => setAiDeckOpen(true), 600);
+      }
       return;
     }
     load();
@@ -1206,6 +1214,15 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
           </DropdownMenuContent>
         </DropdownMenu>
 
+        <button
+          className="ss-btn"
+          title="Generate a full deck with AI (Phase 2)"
+          onClick={() => setAiDeckOpen(true)}
+          style={{ gap: 5 }}
+        >
+          <Sparkles size={14} /> Generate
+        </button>
+
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button className="ss-btn ss-btn-icon" title="Snapshots (last 10)">
@@ -1367,6 +1384,38 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
         themeCss={themeCss}
         current={aiTarget ? buffers[aiTarget.path] : undefined}
         onApply={applyAi}
+      />
+
+      <AiDeckDialog
+        open={aiDeckOpen}
+        onClose={() => setAiDeckOpen(false)}
+        deckId={deckId}
+        deck={deck}
+        themeCss={themeCss}
+        existingRun={deck?.ai}
+        onWriteFile={async (path, code, slideId) => {
+          // Mirror what applyAi does: ensure the buffer slot is loaded first
+          // (for a brand new slide the file may not exist on disk yet — seed
+          // with the code directly, then let onBufferChange track dirtiness)
+          if (buffersRef.current[path] === undefined) {
+            setBuffers((b) => ({ ...b, [path]: "" }));
+            markBufferPristine(deckId, path, "");
+          }
+          // wait one tick for the buffer seat to land in state
+          await new Promise<void>((r) => setTimeout(r, 0));
+          onBufferChange(path, code);
+          if (slideId) {
+            setSelId(slideId);
+            setTab("slide");
+          }
+          applyFilesDelta({ added: [path] });
+        }}
+        onDeckChanged={(d) => {
+          applyDeck(d);
+        }}
+        onSnapshotCreated={() => {
+          void refreshSnapshots();
+        }}
       />
 
       {/* editor boot gate — the branded loading screen stays over the editor

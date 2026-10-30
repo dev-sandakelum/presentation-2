@@ -11,7 +11,7 @@
     "test:save-safety": "node --experimental-strip-types --test scripts/save-safety.test.ts",
     "test:file-list": "node --experimental-strip-types --test scripts/file-list.test.ts",
     "test:parallel": "node --experimental-strip-types --test scripts/parallel.test.ts",
-    "test:ai": "node --experimental-strip-types --test scripts/ai.test.ts",
+    "test:ai": "node --experimental-strip-types --loader=./scripts/ts-loader.mjs --test scripts/ai.test.ts scripts/deck.test.ts",
     "verify:ai": "node scripts/ai-verify.mjs",
     "ai:spike": "node scripts/ai-spike.mjs",
     "test:e2e-desktop": "node scripts/e2e-desktop-mock.mjs",

@@ -162,6 +162,7 @@ export function AiDialog({
     <Dialog open={open} onOpenChange={(o) => { if (!o) close(); }}>
       <DialogContent
         aria-modal="true"
+        showCloseButton={false}
         onOpenAutoFocus={(e) => e.preventDefault()}
         style={{
           background: "var(--ss-pop, #171522)",

@@ -21,6 +21,7 @@
  */
 
 import type { DeckBundle, DeckCover, DeckJson, DeckSummary, FileRow, SlideEntry, Source, ThemeMode } from "./types";
+import type { AiRunState } from "@/lib/ai/types";
 import { starterDeckFiles, templateByKey } from "./templates";
 import { mergeFileRows, type TreeRow } from "./file-tree";
 import { sanitizeAssetName, slugify } from "./browser-store";
@@ -899,13 +900,18 @@ export async function patchSlide(
 
 export async function patchDeck(
   deckId: string,
-  patch: { title?: string; bg?: Source; overlay?: Source; settings?: Partial<DeckJson["settings"]> },
+  patch: { title?: string; bg?: Source; overlay?: Source; settings?: Partial<DeckJson["settings"]>; ai?: AiRunState | null },
 ): Promise<DeckJson> {
   return mutateDeck(deckId, (_rec, deck) => {
     if (patch.title !== undefined) deck.title = patch.title;
     if (patch.settings) deck.settings = { ...deck.settings, ...patch.settings };
     if (patch.bg !== undefined) deck.bg = patch.bg;
     if (patch.overlay !== undefined) deck.overlay = patch.overlay;
+    if (patch.ai !== undefined) {
+      // AI deck-run resume state (plan §6): null clears it
+      if (patch.ai === null) delete deck.ai;
+      else deck.ai = patch.ai;
+    }
   });
 }
 

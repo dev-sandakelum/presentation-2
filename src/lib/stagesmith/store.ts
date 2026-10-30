@@ -5,6 +5,7 @@ import { deckRootOf, hideDeck, isHidden, listLinks, refreshLinks, unhideDeck, un
 import { rewriteThemeCss } from "./themeurl";
 import { mapPool, mapPoolAll } from "./parallel";
 import type { DeckCover, DeckJson, DeckSummary, FileRow, SlideEntry, Source } from "./types";
+import type { AiRunState } from "@/lib/ai/types";
 
 /**
  * Stagesmith deck store — the folder IS the project (plan §2).
@@ -386,6 +387,7 @@ export async function updateDeckMeta(
     settings?: Partial<DeckJson["settings"]>;
     bg?: Source;
     overlay?: Source;
+    ai?: AiRunState | null;
   },
 ): Promise<DeckJson> {
   const deck = await readDeck(deckId);
@@ -393,6 +395,11 @@ export async function updateDeckMeta(
   if (patch.settings) deck.settings = { ...deck.settings, ...patch.settings };
   if (patch.bg !== undefined) deck.bg = patch.bg;
   if (patch.overlay !== undefined) deck.overlay = patch.overlay;
+  if (patch.ai !== undefined) {
+    // AI deck-run resume state (plan §6): null clears it
+    if (patch.ai === null) delete deck.ai;
+    else deck.ai = patch.ai;
+  }
   await writeDeckJson(deckId, deck);
   return deck;
 }

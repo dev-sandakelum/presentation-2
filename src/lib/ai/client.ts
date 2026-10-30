@@ -1,7 +1,7 @@
 import { api, compileCheck as compileWithDeck } from "@/lib/stagesmith/client";
 import type { DeckJson } from "@/lib/stagesmith/types";
 import { MAX_TOKENS, estimateTokens } from "./prompt";
-import type { AiKind, AiLimits, AiOk, AiResponse, AiUsage, DeckBrief } from "./types";
+import type { AiFail, AiKind, AiLimits, AiOk, AiUsage, DeckBrief, OutlineOk, OutlineRequest } from "./types";
 
 /**
  * Browser-side AI orchestration (AI_FEATURE_PLAN.md §3, §6): the loop lives
@@ -95,20 +95,131 @@ export class TokenBudget {
 export const budget = new TokenBudget();
 
 /* ------------------------------------------------------------------ */
-/* one task                                                            */
+/* errors                                                              */
 /* ------------------------------------------------------------------ */
 
 export class AiTaskError extends Error {
   /** the last code the model produced (the UI may offer "apply anyway") */
   readonly code?: string;
   readonly status?: number;
-  constructor(message: string, opts: { code?: string; status?: number } = {}) {
+  /** "day": the provider's daily quota is used up — waiting a minute will not help */
+  readonly quota?: "day";
+  readonly cancelled: boolean;
+  constructor(message: string, opts: { code?: string; status?: number; quota?: "day"; cancelled?: boolean } = {}) {
     super(message);
     this.name = "AiTaskError";
     this.code = opts.code;
     this.status = opts.status;
+    this.quota = opts.quota;
+    this.cancelled = opts.cancelled === true;
   }
 }
+
+/** Groq's 429 body names the limit that was hit: "… tokens per day (TPD) …" */
+export function isDailyQuotaError(message: string, retryAfterMs?: number): boolean {
+  if (/\b(TPD|RPD)\b|per day|daily/i.test(message)) return true;
+  return (retryAfterMs ?? 0) > 10 * 60_000;
+}
+
+function cancelledError(): AiTaskError {
+  return new AiTaskError("Cancelled.", { cancelled: true });
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(cancelledError());
+      return;
+    }
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => {
+      clearTimeout(t);
+      reject(cancelledError());
+    }, { once: true });
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* one HTTP call to an AI route, budgeted and 429-aware                */
+/* ------------------------------------------------------------------ */
+
+type StatusFn = (status: string) => void;
+
+async function postAi<T extends { ok: true; usage: AiUsage; limits: AiLimits }>(
+  url: string,
+  body: Record<string, unknown>,
+  est: number,
+  status: StatusFn,
+  signal?: AbortSignal,
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    for (;;) {
+      const wait = budget.waitMs(est);
+      if (!wait) break;
+      status(`Waiting ${Math.ceil(wait / 1000)} s for the free-tier token budget…`);
+      await sleep(wait, signal);
+    }
+    const key = getAiKey();
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(key ? { "x-ai-key": key } : {}) },
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) {
+      if (signal?.aborted) throw cancelledError();
+      throw new AiTaskError(`Could not reach the server: ${(e as Error).message}`);
+    }
+    let json: T | AiFail;
+    try {
+      json = (await res.json()) as T | AiFail;
+    } catch {
+      throw new AiTaskError(`The AI route answered ${res.status} without a body.`, { status: res.status });
+    }
+    if (json.ok) {
+      budget.observe(json.limits);
+      budget.record(json.usage.totalTokens || est);
+      return json;
+    }
+    budget.observe(json.limits);
+    if (json.status === 429) {
+      if (isDailyQuotaError(json.error, json.retryAfterMs)) {
+        throw new AiTaskError(`Daily free-tier limit reached: ${json.error}`, { status: 429, quota: "day" });
+      }
+      if (attempt < 3) {
+        const ms = Math.min(120_000, Math.max(1000, json.retryAfterMs ?? 15_000));
+        status(`Rate limited by the provider — retrying in ${Math.ceil(ms / 1000)} s…`);
+        await sleep(ms, signal);
+        continue;
+      }
+    }
+    throw new AiTaskError(json.error, { status: json.status });
+  }
+}
+
+const OVERHEAD_TOKENS = 1400; // rules + kit modules + brief + one template, roughly
+
+function callAi(body: Record<string, unknown>, kind: AiKind, status: StatusFn, signal?: AbortSignal): Promise<AiOk> {
+  const est = estimateTokens(`${body.instruction ?? ""}${body.current ?? ""}${body.error ?? ""}`) + OVERHEAD_TOKENS + MAX_TOKENS[kind];
+  return postAi<AiOk>("/api/ai/generate", body, est, status, signal);
+}
+
+/* ------------------------------------------------------------------ */
+/* the outline call (plan §5)                                          */
+/* ------------------------------------------------------------------ */
+
+export function requestOutline(req: OutlineRequest, opts: { onStatus?: StatusFn; signal?: AbortSignal } = {}): Promise<OutlineOk> {
+  const status = opts.onStatus ?? (() => {});
+  status("Asking the model for an outline…");
+  const est = 700 + estimateTokens(`${req.prompt}${req.source ?? ""}`) + 90 * (req.count ?? 8);
+  return postAi<OutlineOk>("/api/ai/outline", { ...req }, est, status, opts.signal);
+}
+
+/* ------------------------------------------------------------------ */
+/* one task                                                            */
+/* ------------------------------------------------------------------ */
 
 export interface AiTaskOptions {
   deckId: string;
@@ -125,7 +236,7 @@ export interface AiTaskOptions {
   snapshot?: boolean;
   /** repair attempts after a lint/compile failure (default 2) */
   maxRepairs?: number;
-  onStatus?: (status: string) => void;
+  onStatus?: StatusFn;
   signal?: AbortSignal;
 }
 
@@ -138,62 +249,6 @@ export interface AiTaskResult {
   usage: AiUsage;
   model: string;
   provider: string;
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
-      clearTimeout(t);
-      reject(new AiTaskError("Cancelled."));
-    }, { once: true });
-  });
-}
-
-const OVERHEAD_TOKENS = 1400; // rules + kit modules + brief + one template, roughly
-
-async function callAi(body: Record<string, unknown>, kind: AiKind, status: (s: string) => void, signal?: AbortSignal): Promise<AiOk> {
-  const est = estimateTokens(`${body.instruction ?? ""}${body.current ?? ""}${body.error ?? ""}`) + OVERHEAD_TOKENS + MAX_TOKENS[kind];
-  for (let attempt = 0; ; attempt++) {
-    for (;;) {
-      const wait = budget.waitMs(est);
-      if (!wait) break;
-      status(`Waiting ${Math.ceil(wait / 1000)} s for the free-tier token budget…`);
-      await sleep(wait, signal);
-    }
-    const key = getAiKey();
-    let res: Response;
-    try {
-      res = await fetch("/api/ai/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(key ? { "x-ai-key": key } : {}) },
-        body: JSON.stringify(body),
-        signal,
-      });
-    } catch (e) {
-      if (signal?.aborted) throw new AiTaskError("Cancelled.");
-      throw new AiTaskError(`Could not reach the server: ${(e as Error).message}`);
-    }
-    let json: AiResponse;
-    try {
-      json = (await res.json()) as AiResponse;
-    } catch {
-      throw new AiTaskError(`The AI route answered ${res.status} without a body.`, { status: res.status });
-    }
-    if (json.ok) {
-      budget.observe(json.limits);
-      budget.record(json.usage.totalTokens || est);
-      return json;
-    }
-    budget.observe(json.limits);
-    if (json.status === 429 && attempt < 3) {
-      const ms = Math.min(120_000, Math.max(1000, json.retryAfterMs ?? 15_000));
-      status(`Rate limited by the provider — retrying in ${Math.ceil(ms / 1000)} s…`);
-      await sleep(ms, signal);
-      continue;
-    }
-    throw new AiTaskError(json.error, { status: json.status });
-  }
 }
 
 /** stateless compile of the new code laid over the deck's files (deck-local

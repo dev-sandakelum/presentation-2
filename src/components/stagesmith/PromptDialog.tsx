@@ -96,6 +96,7 @@ export function PromptDialog({
     <Dialog open={open} onOpenChange={(o) => close(o ? trimmed : null)}>
       <DialogContent
         aria-modal="true"
+        showCloseButton={false}
         onOpenAutoFocus={(e) => e.preventDefault()}
         style={{
           background: "var(--ss-pop, #171522)",

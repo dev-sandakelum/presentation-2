@@ -88,3 +88,83 @@ export interface AiFail {
 }
 
 export type AiResponse = AiOk | AiFail;
+
+/* ------------------------------------------------------------------ */
+/* phase 2: outline + the deck loop                                    */
+/* ------------------------------------------------------------------ */
+
+/** the six studio layouts an outline may use (SLIDE_TEMPLATES keys) */
+export const OUTLINE_LAYOUTS = ["title", "section", "bullets", "code", "quote", "end"] as const;
+export type OutlineLayout = (typeof OUTLINE_LAYOUTS)[number];
+
+/** one planned slide (plan §5) */
+export interface OutlineItem {
+  title: string;
+  layout: OutlineLayout;
+  /** 0–4 short key points (empty for title / section / end) */
+  points: string[];
+  /** one-sentence speaker note */
+  notes?: string;
+  needsVisual?: "none" | "svg" | "code-bg";
+}
+
+export interface OutlineRequest {
+  /** what the deck is about (the user's prompt) */
+  prompt: string;
+  /** current deck title (the model may propose a better one) */
+  title?: string;
+  /** slides wanted (3–30, default 8) */
+  count?: number;
+  /** optional pasted source text (truncated server side) */
+  source?: string;
+  style?: string;
+}
+
+export interface OutlineOk {
+  ok: true;
+  /** a deck title proposed by the model */
+  title: string;
+  outline: OutlineItem[];
+  usage: AiUsage;
+  limits: AiLimits;
+  model: string;
+  provider: string;
+}
+
+export type OutlineResponse = OutlineOk | AiFail;
+
+/** one outline entry while a deck run is in progress / paused */
+export interface AiRunSlide extends OutlineItem {
+  /** set once the slide exists in deck.json (added before it is written) */
+  slideId: string | null;
+  state: "pending" | "done" | "failed";
+  /** why it failed (a placeholder slide shows it) */
+  error?: string;
+}
+
+/**
+ * Resume state of a deck generation (plan §6) — stored IN deck.json under
+ * "ai", so it travels with the deck in all three stores. "running" found on
+ * open means the tab was closed mid-run; treat it as paused.
+ */
+export interface AiRunState {
+  status: "running" | "paused" | "done";
+  prompt: string;
+  style?: string;
+  /** also write a theme.css first */
+  theme: boolean;
+  themeDone: boolean;
+  /** starter slides to remove once the first generated slide exists */
+  replace: string[];
+  outline: AiRunSlide[];
+  /** index of the next slide to write */
+  next: number;
+  provider: string;
+  /** deck snapshot taken before the first write — Undo restores it */
+  snapshot: string | null;
+  startedAt: string;
+  updatedAt: string;
+  usage: AiUsage;
+  /** why it paused: "stopped" (by the user) | "daily-limit" | an error message */
+  pausedReason?: string;
+}

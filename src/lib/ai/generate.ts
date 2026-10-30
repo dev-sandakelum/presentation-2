@@ -1,8 +1,8 @@
 import { SLIDE_TEMPLATES } from "@/lib/stagesmith/templates";
-import { buildPrompt, estimateTokens } from "./prompt";
+import { buildOutlinePrompt, buildPrompt, clampOutlineCount, estimateTokens, parseOutline } from "./prompt";
 import { lintCode, stripFences } from "./lint";
 import { AiProviderError, type AiProvider } from "./providers";
-import type { AiKind, AiMode, AiRequest, AiResponse, DeckBrief } from "./types";
+import type { AiKind, AiMode, AiRequest, AiResponse, DeckBrief, OutlineRequest, OutlineResponse } from "./types";
 
 /**
  * One AI call, server side, stateless: validate → prompt → provider → strip
@@ -79,5 +79,48 @@ export async function handleAiRequest(body: unknown, provider: AiProvider, apiKe
       return { ok: false, status: e.status, error: e.message, retryAfterMs: e.retryAfterMs, limits: e.limits };
     }
     return { ok: false, status: 502, error: (e as Error)?.message || "AI request failed." };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* phase 2: the outline call                                           */
+/* ------------------------------------------------------------------ */
+
+export function parseOutlineRequest(body: unknown): { ok: true; req: OutlineRequest } | { ok: false; error: string } {
+  if (!body || typeof body !== "object") return { ok: false, error: "Bad request body." };
+  const b = body as Record<string, unknown>;
+  const prompt = str(b.prompt, 4000)?.trim();
+  if (!prompt) return { ok: false, error: "prompt is required — say what the deck is about." };
+  return {
+    ok: true,
+    req: {
+      prompt,
+      title: str(b.title, 200),
+      count: clampOutlineCount(b.count),
+      source: str(b.source, 60_000),
+      style: str(b.style, 300),
+    },
+  };
+}
+
+/**
+ * One outline call: validate → JSON prompt (structured output when the
+ * provider supports it) → parse/repair the answer. Stateless like the
+ * generate call; the browser keeps the outline and lets the user edit it.
+ */
+export async function handleOutlineRequest(body: unknown, provider: AiProvider, apiKey: string | undefined, signal?: AbortSignal): Promise<OutlineResponse> {
+  const parsed = parseOutlineRequest(body);
+  if (!parsed.ok) return { ok: false, status: 400, error: parsed.error };
+  const { req } = parsed;
+  const prompt = buildOutlinePrompt(req);
+  try {
+    const r = await provider.complete(prompt, { apiKey, signal });
+    const { title, outline } = parseOutline(r.text, req.count ?? 8);
+    return { ok: true, title: title || req.title || "", outline, usage: r.usage, limits: r.limits, model: r.model, provider: provider.name };
+  } catch (e) {
+    if (e instanceof AiProviderError) {
+      return { ok: false, status: e.status, error: e.message, retryAfterMs: e.retryAfterMs, limits: e.limits };
+    }
+    return { ok: false, status: 502, error: (e as Error)?.message || "Outline request failed." };
   }
 }

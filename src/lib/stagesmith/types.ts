@@ -3,6 +3,8 @@
  * The folder is the project — deck.json only holds wiring and settings.
  */
 
+import type { AiRunState } from "@/lib/ai/types";
+
 export type ThemeMode = "dark" | "light";
 
 /** A layer source: none | code | html | image */
@@ -62,6 +64,8 @@ export interface DeckJson {
   bg: Source;
   overlay: Source;
   slides: SlideEntry[];
+  /** AI deck generation in progress / paused (src/lib/ai, plan §6); absent otherwise */
+  ai?: AiRunState | null;
 }
 
 /** A single file row used by the editor + poller */
