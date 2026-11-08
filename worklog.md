@@ -470,3 +470,18 @@ Work Log:
 
 Stage Summary:
 - Git for decks is now a desktop-app feature with one visible state (clean / changes) and one action; the message is always the timestamp; everything runs hidden inside the Java app in the deck folder only. Decks that are not their own repository on main show no button at all.
+
+---
+Task ID: qr-panel-redesign
+Agent: main (Claude Code)
+Task: Redesign the QR / phone-remote panel (the desktop server-start window) — it was a flat vertical stack with mixed alignment, a full-width orange Start button, an overflowing error line and loose interface chips / log button.
+
+Work Log:
+- src/components/stagesmith/QrPanel.tsx rewritten (inline styles → ss-qr-* classes). One card with a proper header (icon, title, subtitle, status pill RUNNING/STARTING/STOPPED/ERROR — browser: READY/WAITING/UNAVAILABLE, untrusted: NOT TRUSTED — and the close button). Desktop (trusted) mode is a two-column console: left = QR tile (220 px; empty state with icon + explanation when stopped / starting / waiting for the deck session / error, same footprint so nothing jumps), join link with copy, phone count; right = SERVER section (Listening on host:port + Restart/Stop, or note + Start server, or a wrapped error callout + Try again), NETWORK section (interface list as radio rows with address, adapter name and a VIRTUAL tag; warning note when a virtual adapter is selected), TIPS list with icons. Server log is a footer drawer with a line-count tag. Browser mode = single column (tile, link, phones, network chips, hint + re-check). Blocked / untrusted / checking are centred state blocks; untrusted shows Expected vs This page as a key/value box. role=dialog + aria-modal; Esc now actually closes the panel in the studio view (the button always advertised it). Stacks to one column under 640 px.
+- src/app/stagesmith.css: QR block replaced (header, pill, split body, sections, iface list, tile, url, phones, chips, hint, state, kv, footer drawer, media query).
+- src/hooks/useDesktopServer.ts: bridge info is kept in untrusted mode too, so the panel can show the expected app URL (it was always null there).
+- scripts/qr-shots.mjs: screenshots of every shape (browser + desktop stopped/starting/running/error/untrusted via a mocked window.cefQuery) in dark and light → scripts/shots/. scripts/qr-verify.mjs: behaviour checks (log drawer, interface switch regenerates the QR URL, Stop → empty tile + Start, Start → QR back, Esc closes, present-mode variant).
+- Verified: qr-verify 10/10 behaviour checks pass; the one console error is the pre-existing filmstrip context-menu hydration warning on page load (present before the panel opens). tsc clean except the pre-existing Prisma error and a stale .next/types reference to a removed api/ai/generate route; eslint clean on touched files.
+
+Stage Summary:
+- The phone-remote panel reads as a console: status at a glance, join code on the left, controls grouped on the right, log tucked into a footer — in both themes, in studio and present mode.

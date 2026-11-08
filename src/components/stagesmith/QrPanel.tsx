@@ -1,16 +1,21 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   Copy,
   Download,
+  LoaderCircle,
   MonitorSmartphone,
   Play,
+  QrCode,
   RefreshCw,
   RotateCw,
   ScrollText,
+  ShieldCheck,
+  Smartphone,
   Square,
+  TriangleAlert,
   Wifi,
   WifiOff,
   X,
@@ -23,24 +28,30 @@ import { useDesktopServer } from "@/hooks/useDesktopServer";
 /** desktop app download page (releases) */
 const DESKTOP_APP_URL = "https://github.com/dev-sandakelum/chasse-studio-desktop/releases";
 
+type Tone = "ok" | "warn" | "err" | "off";
+
 /**
  * QR join panel (plan §7): remote URL + token, connected-phone count.
- * Three shapes depending on where the studio runs (useDesktopServer):
  *
- *  - desktop app webview, trusted  → embedded LAN server control panel:
- *    start/stop/restart, interface picker, QR + copy, phone count, log tail.
- *  - desktop app webview, untrusted → config-mismatch card (expected vs
+ * One card, three shapes depending on where the studio runs (useDesktopServer):
+ *
+ *  - desktop app webview, trusted  → the LAN server console. Two columns:
+ *    the join code (QR · link · phones) on the left, the controls on the
+ *    right (server lifecycle, network interface, tips), the server log as a
+ *    footer drawer. The QR tile shows an explanatory empty state while the
+ *    server is stopped / starting / waiting for the deck session.
+ *  - desktop app webview, untrusted → config-mismatch state (expected vs
  *    current origin — the app must point its app URL at this page).
- *  - normal browser → the classic panel. The URL is phone-reachable when the
- *    studio runs on this machine and is browsed from localhost / a LAN IP:
- *    the QR encodes http://<lan-ip>:<port> so a phone on the same Wi-Fi
- *    network can join. Otherwise (hosted deployment) the blocked card points
- *    at the desktop app download instead of a broken QR.
+ *  - normal browser → the single-column join card. The URL is phone-reachable
+ *    when the studio runs on this machine and is browsed from localhost / a
+ *    LAN IP: the QR encodes http://<lan-ip>:<port> so a phone on the same
+ *    Wi-Fi network can join. Otherwise (hosted deployment) the blocked state
+ *    points at the desktop app download instead of a broken QR.
  *
  * Honest states (Problem 02):
  *  - `unavailable` (hosted deployment / desktop server stopped) or
- *    `connected === false` → no QR at all, an explanatory card instead.
- *  - token → QR + copy + network hint (as before).
+ *    `connected === false` → no QR at all, an explanatory state instead.
+ *  - token → QR + copy + network hint.
  *  - no token yet → waiting state.
  */
 export function QrPanel({
@@ -87,6 +98,16 @@ export function QrPanel({
     };
   }, []);
 
+  // Esc closes (the close button advertises it; PresentView also handles it —
+  // closing twice is harmless)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
   const origins = useMemo(() => {
     if (net?.urls?.length) return net.urls;
     return [
@@ -111,6 +132,7 @@ export function QrPanel({
   /* ---- desktop (ready mode) derived values ---- */
   const st = desktop.status;
   const running = st?.status === "running";
+  const starting = st?.status === "starting";
   const host = st?.selectedAddress ?? "0.0.0.0";
   const desktopRemoteUrl = useMemo(() => {
     if (!st) return null;
@@ -121,8 +143,8 @@ export function QrPanel({
     [desktopRemoteUrl],
   );
   const selectedAddr = st?.addresses.find((a) => a.address === st.selectedAddress) ?? null;
-  const selectedIface = selectedAddr?.display ?? selectedAddr?.iface ?? null;
   const selectedIsVirtual = selectedAddr?.virtual === true;
+  const desktopHasQr = running && Boolean(token) && Boolean(desktopRemoteUrl);
 
   // auto-scroll the log tail when it's open
   useEffect(() => {
@@ -134,272 +156,218 @@ export function QrPanel({
     toast(ok ? { title: "Remote URL copied" } : { title: "Clipboard blocked", variant: "destructive" });
   };
 
-  const statusRow = (() => {
-    if (!st) return { dot: "var(--ss-faint)", color: "var(--ss-mut)", label: "Checking the server…" };
-    if (st.status === "running")
-      return { dot: "var(--ss-ok)", color: "var(--ss-ok)", label: `Running on ${host}:${st.port}` };
-    if (st.status === "starting") return { dot: "var(--ss-warn)", color: "var(--ss-warn)", label: "Starting…" };
-    if (st.status === "error") return { dot: "var(--ss-err)", color: "var(--ss-err)", label: "Server error" };
-    return { dot: "var(--ss-faint)", color: "var(--ss-mut)", label: "Server stopped" };
+  const recheckNetwork = async () => {
+    try {
+      const n = await api.networkInfo();
+      setNet(n);
+      setSel(0);
+      toast({ title: "Network re-checked" });
+    } catch {
+      toast({ title: "Network check failed", variant: "destructive" });
+    }
+  };
+
+  /* ---- header status pill ---- */
+  const pill: { tone: Tone; label: string; pulse?: boolean } = (() => {
+    if (desktop.mode === "ready") {
+      if (!st) return { tone: "off", label: "Checking" };
+      if (st.status === "running") return { tone: "ok", label: "Running" };
+      if (st.status === "starting") return { tone: "warn", label: "Starting", pulse: true };
+      if (st.status === "error") return { tone: "err", label: "Error" };
+      return { tone: "off", label: "Stopped" };
+    }
+    if (desktop.mode === "checking") return { tone: "warn", label: "Connecting", pulse: true };
+    if (desktop.mode === "untrusted") return { tone: "err", label: "Not trusted" };
+    if (blocked) return { tone: "off", label: "Unavailable" };
+    if (token) return { tone: "ok", label: "Ready" };
+    return { tone: "warn", label: "Waiting", pulse: true };
   })();
+
+  const subtitle =
+    desktop.mode === "ready"
+      ? "Desktop app · local Wi-Fi server"
+      : desktop.mode === "absent"
+        ? "Scan to join from a phone"
+        : "Desktop app";
+
+  const wide = desktop.mode === "ready";
 
   return (
     <div className="ss-qr-backdrop" style={absolute ? { position: "fixed" } : undefined} onClick={onClose}>
-      <div className={`ss-qr-card${desktop.mode === "ready" ? " ss-qr-card--desktop" : ""}`} onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-          <span className="ss-label">
-            {desktop.mode === "ready" ? "Phone remote — desktop app" : "Phone remote — scan to join"}
+      <div
+        className={`ss-qr-card${wide ? " ss-qr-card--wide" : ""}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ss-qr-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* ============================ header ============================ */}
+        <header className="ss-qr-head">
+          <div className="ss-qr-head-ic" aria-hidden>
+            <Smartphone size={16} />
+          </div>
+          <div className="ss-qr-head-text">
+            <div className="ss-qr-title" id="ss-qr-title">
+              Phone remote
+            </div>
+            <div className="ss-qr-sub">{subtitle}</div>
+          </div>
+          <span className={`ss-qr-pill is-${pill.tone}${pill.pulse ? " is-pulse" : ""}`}>
+            <span className="ss-qr-pill-dot" />
+            {pill.label}
           </span>
-          <button className="ss-btn ss-btn-icon" style={{ height: 28, width: 28 }} onClick={onClose} title="Close (Esc)">
+          <button className="ss-btn ss-btn-icon ss-qr-close" onClick={onClose} title="Close (Esc)" aria-label="Close">
             <X size={14} />
           </button>
-        </div>
+        </header>
 
         {/* ============================ desktop app — trusted ============================ */}
         {desktop.mode === "ready" && (
           <>
-            {/* status row */}
-            <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                width: "100%",
-                font: "500 12px var(--ss-sans)",
-                color: statusRow.color,
-              }}
-            >
-              <span
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  flex: "none",
-                  background: statusRow.dot,
-                  animation: st?.status === "starting" ? "ss-pulse 1.4s ease-in-out infinite" : undefined,
-                }}
-              />
-              <span>{statusRow.label}</span>
-              {st?.status === "error" && st.error ? (
-                <span
-                  title={st.error}
-                  style={{
-                    flex: 1,
-                    font: "400 11px var(--ss-mono)",
-                    color: "var(--ss-err)",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {st.error}
-                </span>
-              ) : null}
+            <div className="ss-qr-body ss-qr-body--split">
+              {/* ---- join code column ---- */}
+              <div className="ss-qr-col ss-qr-col--code">
+                {desktopHasQr ? (
+                  <div className="ss-qr-tile">
+                    <img src={desktopQrSrc} alt="Remote join QR code" />
+                  </div>
+                ) : st?.status === "error" ? (
+                  <QrEmpty icon={<TriangleAlert size={22} />} tone="err" title="Server couldn't start" />
+                ) : starting ? (
+                  <QrEmpty icon={<LoaderCircle size={22} className="ss-spin" />} title="Starting the server…" />
+                ) : running ? (
+                  <QrEmpty
+                    icon={<LoaderCircle size={22} className="ss-spin" />}
+                    title="Waiting for the deck session"
+                    hint="Open the deck or start presenting — it starts automatically."
+                  />
+                ) : (
+                  <QrEmpty
+                    icon={<QrCode size={22} />}
+                    title="No join code yet"
+                    hint="Start the server to get a QR code and link."
+                  />
+                )}
+
+                {desktopHasQr && desktopRemoteUrl ? (
+                  <UrlRow url={desktopRemoteUrl} onCopy={() => void copyRemoteUrl(desktopRemoteUrl)} />
+                ) : null}
+
+                <Phones remotes={remotes} />
+              </div>
+
+              {/* ---- controls column ---- */}
+              <div className="ss-qr-col ss-qr-col--ctl">
+                <section className="ss-qr-sec">
+                  <div className="ss-label">Server</div>
+                  {st?.status === "error" ? (
+                    <>
+                      <div className="ss-qr-alert" role="alert">
+                        <TriangleAlert size={13} />
+                        <span>{st.error || "The server could not be started."}</span>
+                      </div>
+                      <button className="ss-btn ss-btn-acc ss-qr-action" disabled={desktop.busy} onClick={() => void desktop.start()}>
+                        <RotateCw size={13} /> Try again
+                      </button>
+                    </>
+                  ) : running || starting ? (
+                    <>
+                      <div className="ss-qr-line">
+                        <span className="ss-qr-line-k">{running ? "Listening on" : "Binding"}</span>
+                        <span className="ss-qr-line-v">
+                          {host}:{st?.port}
+                        </span>
+                      </div>
+                      <div className="ss-qr-actions">
+                        <button className="ss-btn ss-qr-action" disabled={desktop.busy || starting} onClick={() => void desktop.restart()}>
+                          <RotateCw size={13} /> Restart
+                        </button>
+                        <button className="ss-btn ss-qr-action" disabled={desktop.busy || starting} onClick={() => void desktop.stop()}>
+                          <Square size={12} /> Stop
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="ss-qr-note">
+                        Runs only on this machine while the desktop app is open. Phones connect over your local
+                        network, never through the internet.
+                      </p>
+                      <button className="ss-btn ss-btn-acc ss-qr-action" disabled={desktop.busy || !st} onClick={() => void desktop.start()}>
+                        {desktop.busy ? <LoaderCircle size={13} className="ss-spin" /> : <Play size={13} />} Start server
+                      </button>
+                    </>
+                  )}
+                </section>
+
+                {st && st.addresses.length > 0 && (
+                  <section className="ss-qr-sec">
+                    <div className="ss-label">Network</div>
+                    <div className="ss-qr-ifaces" role="radiogroup" aria-label="Network interface">
+                      {st.addresses.map((a) => {
+                        const active = a.address === st.selectedAddress;
+                        return (
+                          <button
+                            key={a.address}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`ss-qr-iface${active ? " is-on" : ""}${a.virtual ? " is-virtual" : ""}`}
+                            disabled={desktop.busy || st.addresses.length === 1}
+                            title={a.virtual ? "Virtual adapter — usually can't reach a phone" : undefined}
+                            onClick={() => void desktop.selectAddress(a.address)}
+                          >
+                            <span className="ss-qr-radio" />
+                            <span className="ss-qr-iface-addr">{a.address}</span>
+                            <span className="ss-qr-iface-name">{a.display ?? a.iface}</span>
+                            {a.virtual ? <span className="ss-qr-tag">virtual</span> : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {selectedIsVirtual ? (
+                      <p className="ss-qr-note is-warn">
+                        A virtual adapter rarely reaches a phone — pick your Wi-Fi or Ethernet interface.
+                      </p>
+                    ) : null}
+                  </section>
+                )}
+
+                <section className="ss-qr-sec">
+                  <div className="ss-label">Tips</div>
+                  <ul className="ss-qr-tips">
+                    <li>
+                      <Wifi size={13} />
+                      <span>Phone and this computer must be on the same Wi-Fi or network.</span>
+                    </li>
+                    <li>
+                      <MonitorSmartphone size={13} />
+                      <span>Campus or guest Wi-Fi often blocks device-to-device traffic — try a phone hotspot.</span>
+                    </li>
+                    <li>
+                      <ShieldCheck size={13} />
+                      <span>If the firewall asks, allow inbound connections on port {st ? st.port : "…"}.</span>
+                    </li>
+                  </ul>
+                </section>
+              </div>
             </div>
 
-            {/* lifecycle buttons */}
-            <div style={{ display: "flex", gap: 8, width: "100%" }}>
-              {running || st?.status === "starting" ? (
-                <>
-                  <button
-                    className="ss-btn"
-                    style={{ height: 30, flex: 1 }}
-                    disabled={desktop.busy}
-                    onClick={() => void desktop.restart()}
-                  >
-                    <RotateCw size={13} /> Restart
-                  </button>
-                  <button
-                    className="ss-btn"
-                    style={{ height: 30, flex: 1 }}
-                    disabled={desktop.busy}
-                    onClick={() => void desktop.stop()}
-                  >
-                    <Square size={12} /> Stop
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="ss-btn ss-btn-acc"
-                  style={{ height: 32, flex: 1 }}
-                  disabled={desktop.busy}
-                  onClick={() => void desktop.start()}
-                >
-                  <Play size={13} /> Start server
-                </button>
-              )}
-            </div>
-
-            {/* QR / waiting / stopped note */}
-            {running ? (
-              token && desktopRemoteUrl ? (
-                <img className="ss-qr-desktop-code" src={desktopQrSrc} alt="Remote join QR code" />
-              ) : (
-                <div
-                  className="ss-qr-desktop-state"
-                  style={{
-                    display: "grid",
-                    placeItems: "center",
-                    border: "1px dashed var(--ss-line-strong)",
-                    borderRadius: 10,
-                    font: "400 12px var(--ss-sans)",
-                    color: "var(--ss-mut)",
-                    textAlign: "center",
-                    padding: 20,
-                  }}
-                >
-                  <span>
-                    Waiting for the deck session…
-                    <span style={{ display: "block", marginTop: 6, opacity: 0.85 }}>
-                      Open the deck or start presenting — the session starts automatically.
-                    </span>
-                  </span>
-                </div>
-              )
-            ) : st?.status === "starting" ? (
-              <div
-                className="ss-qr-desktop-state"
-                style={{
-                  display: "grid",
-                  placeItems: "center",
-                  border: "1px dashed var(--ss-line-strong)",
-                  borderRadius: 10,
-                  font: "400 12px var(--ss-sans)",
-                  color: "var(--ss-mut)",
-                  textAlign: "center",
-                  padding: 20,
-                }}
-              >
-                Starting the server…
-              </div>
-            ) : st?.status === "stopped" ? (
-              <div
-                className="ss-qr-stopped-note"
-                style={{
-                  font: "400 11.5px/1.55 var(--ss-sans)",
-                  color: "var(--ss-mut)",
-                }}
-              >
-                The server runs only on this machine while the desktop app is open. Phones connect over your
-                local network — never through the internet.
-              </div>
-            ) : null}
-
-            {/* remote URL row */}
-            {running && token && desktopRemoteUrl && (
-              <div className="ss-qr-url">
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{desktopRemoteUrl}</span>
-                <button
-                  className="ss-btn ss-btn-icon"
-                  style={{ height: 26, width: 26, flex: "none" }}
-                  title="Copy URL"
-                  onClick={() => void copyRemoteUrl(desktopRemoteUrl)}
-                >
-                  <Copy size={12} />
-                </button>
-              </div>
-            )}
-
-            {/* interface picker (multiple network interfaces; virtual adapters
-                are de-prioritised and labelled — they rarely reach a phone) */}
-            {st && st.addresses.length > 1 && (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", width: "100%" }}>
-                {st.addresses.map((a) => {
-                  const active = a.address === st.selectedAddress;
-                  return (
-                    <button
-                      key={a.address}
-                      className="ss-btn"
-                      style={{
-                        height: 24,
-                        padding: "0 9px",
-                        font: "500 11px var(--ss-mono)",
-                        flex: "none",
-                        border: active ? "1px solid var(--ss-acc)" : "1px solid var(--ss-line)",
-                        color: active ? "var(--ss-ink)" : "var(--ss-mut)",
-                        background: active ? "var(--ss-hov)" : "transparent",
-                        opacity: a.virtual && !active ? 0.65 : 1,
-                      }}
-                      title={`Network interface: ${a.display ?? a.iface}${a.virtual ? " (virtual adapter — usually can't reach a phone)" : ""}`}
-                      onClick={() => void desktop.selectAddress(a.address)}
-                    >
-                      {a.address}
-                      {a.virtual ? " ·vm" : ""}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {selectedIface && (
-              <div style={{ width: "100%", marginTop: -4, font: "400 11px var(--ss-sans)", color: "var(--ss-mut)" }}>
-                Interface: {selectedIface}
-                {selectedIsVirtual ? " — virtual adapter (usually can't reach a phone)" : ""}
-              </div>
-            )}
-
-            {/* phone count */}
-            <div className="ss-qr-count" style={{ display: "flex", alignItems: "center", gap: 7 }}>
-              <span
-                style={{
-                  width: 7,
-                  height: 7,
-                  borderRadius: "50%",
-                  background: remotes > 0 ? "var(--ss-ok)" : "var(--ss-faint)",
-                  boxShadow: remotes > 0 ? "0 0 8px var(--ss-acc-glow)" : undefined,
-                }}
-              />
-              {remotes > 0 ? `${remotes} phone${remotes > 1 ? "s" : ""} connected` : "No phones connected yet"}
-            </div>
-
-            {/* collapsible server log */}
-            <div style={{ width: "100%" }}>
-              <button
-                className="ss-btn"
-                style={{ height: 24, padding: "0 10px", font: "500 11px var(--ss-mono)", color: "var(--ss-mut)" }}
-                onClick={() => setLogOpen((o) => !o)}
-                aria-expanded={logOpen}
-              >
-                <ScrollText size={12} />
-                Server log
-                <ChevronDown
-                  size={12}
-                  style={{ transform: logOpen ? "rotate(180deg)" : "none", transition: "transform .15s" }}
-                />
+            {/* ---- server log drawer ---- */}
+            <div className={`ss-qr-foot${logOpen ? " is-open" : ""}`}>
+              <button className="ss-qr-foot-btn" onClick={() => setLogOpen((o) => !o)} aria-expanded={logOpen}>
+                <ScrollText size={13} />
+                <span>Server log</span>
+                {desktop.logs.length > 0 ? <span className="ss-qr-tag">{desktop.logs.length}</span> : null}
+                <ChevronDown size={13} className="ss-qr-chev" />
               </button>
               {logOpen && (
-                <div
-                  ref={logRef}
-                  className="ss-scroll"
-                  style={{
-                    marginTop: 6,
-                    maxHeight: 110,
-                    overflowY: "auto",
-                    border: "1px solid var(--ss-line)",
-                    borderRadius: 8,
-                    background: "var(--ss-panel2)",
-                    padding: "6px 8px",
-                    font: "400 10.5px/1.6 var(--ss-mono)",
-                  }}
-                >
+                <div ref={logRef} className="ss-qr-log ss-scroll">
                   {desktop.logs.length === 0 ? (
-                    <div style={{ color: "var(--ss-faint)" }}>No server activity yet.</div>
+                    <div className="ss-qr-log-empty">No server activity yet.</div>
                   ) : (
-                    desktop.logs.slice(-60).map((l, i) => (
-                      <div
-                        key={`${l.ts}-${i}`}
-                        title={l.text}
-                        style={{
-                          color:
-                            l.level === "error"
-                              ? "var(--ss-err)"
-                              : l.level === "warn"
-                                ? "var(--ss-warn)"
-                                : "var(--ss-mut)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                        }}
-                      >
+                    desktop.logs.slice(-80).map((l, i) => (
+                      <div key={`${l.ts}-${i}`} className={`ss-qr-log-line is-${l.level}`} title={l.text}>
                         {l.text}
                       </div>
                     ))
@@ -407,252 +375,152 @@ export function QrPanel({
                 </div>
               )}
             </div>
-
-            {/* hints */}
-            <div
-              className="ss-qr-desktop-hints"
-              style={{
-                width: "100%",
-                display: "flex",
-                flexDirection: "column",
-                gap: 5,
-                font: "400 11px/1.5 var(--ss-sans)",
-                color: "var(--ss-mut)",
-                borderTop: "1px solid var(--ss-line)",
-                paddingTop: 10,
-              }}
-            >
-              <div style={{ display: "flex", gap: 7 }}>
-                <Wifi size={12} style={{ flex: "none", marginTop: 1 }} />
-                <span>Scan with your phone — both devices must be on the same Wi-Fi/network.</span>
-              </div>
-              <div style={{ display: "flex", gap: 7 }}>
-                <MonitorSmartphone size={12} style={{ flex: "none", marginTop: 1 }} />
-                <span>
-                  Campus or guest Wi-Fi often blocks device-to-device traffic (client isolation) — if the link
-                  won't open, try a phone hotspot or another network.
-                </span>
-              </div>
-              <div style={{ paddingLeft: 19 }}>
-                If your firewall asks, allow inbound connections to port {st ? st.port : "…"}.
-              </div>
-            </div>
           </>
         )}
 
         {/* ============================ desktop app — untrusted ============================ */}
         {desktop.mode === "untrusted" && (
-          <div
-            style={{
-              width: 280,
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 10,
-              padding: "22px 18px",
-              border: "1px dashed var(--ss-line-strong)",
-              borderRadius: 10,
-              font: "400 12px/1.55 var(--ss-sans)",
-              color: "var(--ss-mut)",
-              textAlign: "center",
-            }}
-          >
-            <MonitorSmartphone size={22} style={{ flex: "none", color: "var(--ss-mut)" }} />
-            <div style={{ font: "600 13px var(--ss-sans)", color: "var(--ss-ink)" }}>
-              Desktop app — different page
-            </div>
-            <div>
-              The desktop app is running, but this page isn't the app URL it trusts
-              {desktop.info?.appUrl ? (
-                <>
-                  {" "}
-                  (expected{" "}
-                  <span style={{ font: "500 11px var(--ss-mono)", color: "var(--ss-ink2)" }}>
-                    {desktop.info.appUrl}
-                  </span>
-                  , this page is{" "}
-                  <span style={{ font: "500 11px var(--ss-mono)", color: "var(--ss-ink2)" }}>
-                    {typeof window !== "undefined" ? window.location.origin : ""}
-                  </span>
-                  )
-                </>
-              ) : null}
-              . Use File → Change app URL… in the desktop app.
+          <div className="ss-qr-body">
+            <div className="ss-qr-state">
+              <div className="ss-qr-state-ic is-err">
+                <MonitorSmartphone size={20} />
+              </div>
+              <div className="ss-qr-state-title">This page isn't the app's trusted URL</div>
+              <div className="ss-qr-state-text">
+                The desktop app is running, but it only controls the server from the app URL it was configured with.
+              </div>
+              <dl className="ss-qr-kv">
+                <dt>Expected</dt>
+                <dd>{desktop.info?.appUrl || "—"}</dd>
+                <dt>This page</dt>
+                <dd>{typeof window !== "undefined" ? window.location.origin : ""}</dd>
+              </dl>
+              <div className="ss-qr-state-text">
+                Use <strong>File → Change app URL…</strong> in the desktop app to point it here.
+              </div>
             </div>
           </div>
         )}
 
         {/* ============================ bridge detection in progress ============================ */}
         {desktop.mode === "checking" && (
-          <div
-            style={{
-              width: 220,
-              minHeight: 120,
-              display: "grid",
-              placeItems: "center",
-              border: "1px dashed var(--ss-line-strong)",
-              borderRadius: 10,
-              font: "400 12px var(--ss-sans)",
-              color: "var(--ss-mut)",
-              textAlign: "center",
-              padding: 20,
-            }}
-          >
-            Connecting to the desktop app…
+          <div className="ss-qr-body">
+            <div className="ss-qr-state">
+              <div className="ss-qr-state-ic">
+                <LoaderCircle size={20} className="ss-spin" />
+              </div>
+              <div className="ss-qr-state-title">Connecting to the desktop app…</div>
+            </div>
           </div>
         )}
 
         {/* ============================ normal browser (no bridge) ============================ */}
         {desktop.mode === "absent" && (
-          <>
-            {/* LAN origin picker (multiple network interfaces) — QR only */}
-            {!blocked && origins.length > 1 && (
-              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", width: "100%" }}>
-                {origins.map((o, i) => (
-                  <button
-                    key={o.ip || o.url}
-                    className="ss-btn"
-                    style={{
-                      height: 24,
-                      padding: "0 9px",
-                      font: "500 11px var(--ss-mono)",
-                      flex: "none",
-                      border: i === sel ? "1px solid var(--ss-acc)" : "1px solid var(--ss-line)",
-                      color: i === sel ? "var(--ss-ink)" : "var(--ss-mut)",
-                      background: i === sel ? "var(--ss-hov)" : "transparent",
-                    }}
-                    title={o.iface ? `Network interface: ${o.iface}` : o.url}
-                    onClick={() => setSel(i)}
-                  >
-                    {o.ip || "origin"}
-                  </button>
-                ))}
-              </div>
-            )}
-
+          <div className="ss-qr-body">
             {blocked ? (
               /* hosted / sync down — explain instead of a broken QR */
-              <div
-                style={{
-                  width: 280,
-                  display: "flex",
-                  flexDirection: "column",
-                  alignItems: "center",
-                  gap: 10,
-                  padding: "22px 18px",
-                  border: "1px dashed var(--ss-line-strong)",
-                  borderRadius: 10,
-                  font: "400 12px/1.55 var(--ss-sans)",
-                  color: "var(--ss-mut)",
-                  textAlign: "center",
-                }}
-              >
-                <WifiOff size={22} style={{ flex: "none", color: "var(--ss-mut)" }} />
-                <div style={{ font: "600 13px var(--ss-sans)", color: "var(--ss-ink)" }}>
-                  Phone remote needs the desktop app
+              <div className="ss-qr-state">
+                <div className="ss-qr-state-ic">
+                  <WifiOff size={20} />
                 </div>
-                <div>
-                  The remote control needs the Chassé Studio desktop app — it starts a small local server on
-                  your machine that your phone connects to over Wi-Fi. A website alone can't do that.
+                <div className="ss-qr-state-title">Phone remote needs the desktop app</div>
+                <div className="ss-qr-state-text">
+                  The remote runs a small local server on your machine that your phone connects to over Wi-Fi.
+                  A website alone can't do that.
                 </div>
-                <a
-                  className="ss-btn ss-btn-acc"
-                  href={DESKTOP_APP_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ height: 32, padding: "0 14px", textDecoration: "none" }}
-                >
+                <a className="ss-btn ss-btn-acc ss-qr-action" href={DESKTOP_APP_URL} target="_blank" rel="noreferrer">
                   <Download size={13} /> Download the desktop app
                 </a>
-                <div style={{ font: "400 11px var(--ss-sans)", color: "var(--ss-faint)" }}>
-                  or run the studio locally (bun run dev / npm run dev) and open it from this machine
+                <div className="ss-qr-state-fine">
+                  or run the studio locally (<code>npm run dev</code>) and open it from this machine
                 </div>
               </div>
-            ) : token ? (
-              <img src={qrSrc} alt="Remote join QR code" />
             ) : (
-              <div
-                style={{
-                  width: 220,
-                  height: 220,
-                  display: "grid",
-                  placeItems: "center",
-                  border: "1px dashed var(--ss-line-strong)",
-                  borderRadius: 10,
-                  font: "400 12px var(--ss-sans)",
-                  color: "var(--ss-mut)",
-                  textAlign: "center",
-                  padding: 20,
-                }}
-              >
-                <span>
-                  Waiting for the sync service…
-                  <span style={{ display: "block", marginTop: 6, opacity: 0.85 }}>
-                    It starts automatically with the desktop app or a local dev run (bun run dev / npm run
-                    dev).
-                  </span>
-                </span>
+              <div className="ss-qr-col ss-qr-col--code">
+                {token ? (
+                  <div className="ss-qr-tile">
+                    <img src={qrSrc} alt="Remote join QR code" />
+                  </div>
+                ) : (
+                  <QrEmpty
+                    icon={<LoaderCircle size={22} className="ss-spin" />}
+                    title="Waiting for the sync service"
+                    hint="It starts automatically with the desktop app or a local dev run."
+                  />
+                )}
+
+                <UrlRow url={remoteUrl} onCopy={() => void copyRemoteUrl(remoteUrl)} />
+
+                <Phones remotes={remotes} />
+
+                {origins.length > 1 && (
+                  <div className="ss-qr-sec ss-qr-sec--inline">
+                    <div className="ss-label">Network</div>
+                    <div className="ss-qr-chips" role="radiogroup" aria-label="Network interface">
+                      {origins.map((o, i) => (
+                        <button
+                          key={o.ip || o.url}
+                          type="button"
+                          role="radio"
+                          aria-checked={i === sel}
+                          className={`ss-qr-chip${i === sel ? " is-on" : ""}`}
+                          title={o.iface ? `Network interface: ${o.iface}` : o.url}
+                          onClick={() => setSel(i)}
+                        >
+                          {o.ip || "origin"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="ss-qr-hint">
+                  <Wifi size={13} />
+                  <span>{net?.hint ?? "Scan with your phone camera — the remote works as a clicker."}</span>
+                  <button className="ss-btn ss-btn-icon ss-qr-hint-btn" title="Re-check network interfaces" onClick={() => void recheckNetwork()}>
+                    <RefreshCw size={11} />
+                  </button>
+                </div>
               </div>
             )}
-
-            {/* remote URL row — hidden when blocked (a hosted URL is not a remote link) */}
-            {!blocked && (
-              <div className="ss-qr-url">
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{remoteUrl}</span>
-                <button
-                  className="ss-btn ss-btn-icon"
-                  style={{ height: 26, width: 26, flex: "none" }}
-                  title="Copy URL"
-                  onClick={() => void copyRemoteUrl(remoteUrl)}
-                >
-                  <Copy size={12} />
-                </button>
-              </div>
-            )}
-
-            {/* same-network hint — only meaningful when a QR can actually work */}
-            {!blocked && (
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 7,
-                  width: "100%",
-                  font: "400 11.5px var(--ss-sans)",
-                  color: "var(--ss-mut)",
-                }}
-              >
-                <Wifi size={12} style={{ flex: "none" }} />
-                <span>
-                  {net?.hint ??
-                    "Scan with your phone camera — the remote works as a clicker."}
-                </span>
-                <button
-                  className="ss-btn ss-btn-icon"
-                  style={{ height: 22, width: 22, flex: "none", marginLeft: "auto" }}
-                  title="Re-check network interfaces"
-                  onClick={async () => {
-                    try {
-                      const n = await api.networkInfo();
-                      setNet(n);
-                      setSel(0);
-                      toast({ title: "Network re-checked" });
-                    } catch {
-                      toast({ title: "Network check failed", variant: "destructive" });
-                    }
-                  }}
-                >
-                  <RefreshCw size={11} />
-                </button>
-              </div>
-            )}
-
-            <div className="ss-qr-count">
-              {remotes > 0 ? `${remotes} phone${remotes > 1 ? "s" : ""} connected` : "no phones connected yet"}
-            </div>
-          </>
+          </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- pieces */
+
+/** the QR tile's empty state — same footprint as the code so nothing jumps */
+function QrEmpty({ icon, title, hint, tone }: { icon: ReactNode; title: string; hint?: string; tone?: "err" }) {
+  return (
+    <div className={`ss-qr-tile is-empty${tone ? ` is-${tone}` : ""}`}>
+      <div className="ss-qr-empty-ic">{icon}</div>
+      <div className="ss-qr-empty-title">{title}</div>
+      {hint ? <div className="ss-qr-empty-hint">{hint}</div> : null}
+    </div>
+  );
+}
+
+function UrlRow({ url, onCopy }: { url: string; onCopy: () => void }) {
+  return (
+    <div className="ss-qr-url">
+      <span className="ss-qr-url-text" title={url}>
+        {url}
+      </span>
+      <button className="ss-btn ss-btn-icon ss-qr-url-copy" title="Copy link" aria-label="Copy link" onClick={onCopy}>
+        <Copy size={12} />
+      </button>
+    </div>
+  );
+}
+
+function Phones({ remotes }: { remotes: number }) {
+  return (
+    <div className={`ss-qr-phones${remotes > 0 ? " is-on" : ""}`}>
+      <span className="ss-qr-phones-dot" />
+      {remotes > 0 ? `${remotes} phone${remotes > 1 ? "s" : ""} connected` : "No phones connected yet"}
     </div>
   );
 }

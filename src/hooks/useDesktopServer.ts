@@ -82,6 +82,7 @@ export function useDesktopServer(): {
           setInfo({ appUrl: i.appUrl, platform: i.platform, version: i.version });
           setMode("ready");
         } else {
+          if (i) setInfo({ appUrl: i.appUrl, platform: i.platform, version: i.version });
           setMode("untrusted");
         }
       })
