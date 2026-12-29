@@ -1,6 +1,6 @@
 import { compileFile, compileUrlFor, compileVirtual } from "@/lib/stagesmith/compile";
 import { deckExists, deckFiles, readFileInDeck, validDeckId, validRelPath } from "@/lib/stagesmith/store";
-import { sourceIndex } from "@/lib/stagesmith/compiler/source-index";
+import { sourceIndex } from "@/lib/stagesmith/compiler/source-index.mjs";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -116,7 +116,7 @@ export async function POST(req: Request) {
       return Response.json({ ok: false, error: "Project too large to compile" }, { status: 400, headers: CORS });
     }
 
-    const result = await compileVirtual(files, entry, sources?.load);
+    const result = await compileVirtual(files, entry, sources?.load, sources ? String(body.deckId) : "");
     return Response.json(result, { headers: CORS });
   } catch (e) {
     return Response.json(

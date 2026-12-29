@@ -128,7 +128,7 @@ export async function defaultStore(): Promise<DeckStore> {
 }
 
 /** where does THIS deck live? desktop (when active) > browser > server */
-async function deckStoreOf(deckId: string): Promise<DeckStore> {
+export async function deckStoreOf(deckId: string): Promise<DeckStore> {
   if (await desktop.isDesktopFsActive()) {
     if (await desktop.hasDeck(deckId)) return "desktop";
   }

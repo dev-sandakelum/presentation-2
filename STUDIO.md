@@ -17,6 +17,8 @@ Use Node 22.14 or later with npm. Install dependencies with `npm install` and ru
 
 | Responsibility | Entry point |
 | --- | --- |
+| Reusable esbuild contexts | studio/engine/compiler.mjs |
+| Native recursive file notifications | studio/engine/watcher.mjs |
 | Editor composition, commands, save guards | src/components/stagesmith/DashboardView.tsx |
 | Title, search, preview controls and layout | src/components/stagesmith/editor/ |
 | Scheduling preview updates | src/hooks/useStudioPreview.ts |
@@ -28,10 +30,16 @@ Use Node 22.14 or later with npm. Install dependencies with `npm install` and ru
 
 The server still enumerates files to resolve imports. It reads source text only for requested modules and their imports. Unsaved buffers override disk on a per-request basis. The client shares equivalent in-flight compiles. Older results cannot replace a newer request in the cache.
 
+Server decks reuse up to 12 esbuild contexts per process, keyed by deck and entry. Idle contexts expire after one minute. Overlapping builds of the same entry use independent compilers. Browser and desktop decks keep stateless compilation.
+
+The editor subscribes to server folder events while visible. A 30-second signature check covers missed events. When streaming is unavailable, the editor returns to periodic checks. Browser and desktop storage use their existing signature checks. Failed requests back off to a maximum interval of 24 seconds.
+
 Run `node scripts/build-vendor.mjs` after changing the runtime effects. Commit the regenerated stagesmith.js bundle with the source.
 
 ## Verification
 
-Run `npm test`, `npm run lint`, and `npm run build`. For a desktop integration test, start the app, set E2E_BASE_URL to its URL and CHROME_BIN to the Chrome executable, then run `npm run test:e2e-desktop`. The mock uses a disposable .tmp-e2e-desktop folder.
+Run `npm run upgrade:studio` after installing dependencies. The Node entry point in `scripts/upgrade-studio.mjs` rebuilds the vendor bundles, runs tests and lint, builds the production app, then runs desktop checks on an available loopback port. Set CHROME_BIN if Chrome is installed outside the default location. The command stops on the first failed stage and leaves Git and deployment untouched.
+
+To test an existing server separately, set E2E_BASE_URL to its URL and CHROME_BIN to the Chrome executable, then run `npm run test:e2e-desktop`. Each test run creates a unique temporary deck folder.
 
 For a repeatable performance comparison, open a test deck, wait for the thumbnails, and count POST requests to /api/compile while typing eight spaces at 230 ms intervals. Check the saved file after a reload. Compare Live and Eco with an Aurora and NeuralNet background. Allow the load to settle before collecting CPU samples. Canvas redraw counts measure work avoided, not hardware temperature.

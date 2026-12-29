@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
+    "upgrade:studio": "node scripts/upgrade-studio.mjs",
     "test": "node --experimental-strip-types --test scripts/*.test.ts",
     "test:bridge": "bun scripts/test-bridge-contract.mjs",
     "test:save-safety": "node --experimental-strip-types --test scripts/save-safety.test.ts",

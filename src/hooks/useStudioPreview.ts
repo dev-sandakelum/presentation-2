@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { setLiveCompileOverrides } from "@/lib/stagesmith/client";
-import { previewDelay } from "@/lib/stagesmith/compiler/timing";
+import { previewDelay } from "@/lib/stagesmith/compiler/timing.mjs";
 
 /** Edits are immediately available on slide switch. Only the preview tick is
  * coalesced. Saving and recovery use the unthrottled editor buffers. */

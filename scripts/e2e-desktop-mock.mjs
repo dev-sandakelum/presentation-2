@@ -26,16 +26,15 @@
 import { chromium } from "playwright-core";
 import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BASE_URL = process.env.E2E_BASE_URL || "http://localhost:3100";
 const CHROME = process.env.CHROME_BIN ||
   process.env.HOME + "/.cache/ms-playwright/chromium_headless_shell-1200/chrome-headless-shell-linux64/chrome-headless-shell";
 
-const TMP = join(ROOT, ".tmp-e2e-desktop");
-rmSync(TMP, { recursive: true, force: true });
+const TMP = mkdtempSync(join(tmpdir(), "chasse-studio-"));
 mkdirSync(join(TMP, "decks"), { recursive: true });
 
 const DECK_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;

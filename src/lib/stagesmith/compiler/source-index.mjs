@@ -1,9 +1,14 @@
-/** Resolve only files esbuild imports. Never share edit buffers across requests. */
-type Row = { path: string; size: number };
-
-export function sourceIndex(rows: Row[], overrides: Record<string, string>, read: (path: string) => Promise<string>) {
-  const files: Record<string, string> = Object.create(null);
-  const disk = new Map<string, number>();
+/**
+ * Resolve only files esbuild imports. Never share edit buffers across requests.
+ * @param {{path: string, size: number}[]} rows
+ * @param {Record<string,string>} overrides
+ * @param {(path: string) => Promise<string>} read
+ */
+export function sourceIndex(rows, overrides, read) {
+  /** @type {Record<string,string>} */
+  const files = Object.create(null);
+  /** @type {Map<string,number>} */
+  const disk = new Map();
   for (const row of rows) {
     if (/\.(tsx?|jsx?|css|json)$/i.test(row.path) && row.size <= 1_500_000 && !Object.hasOwn(overrides, row.path)) {
       files[row.path] = "";
@@ -11,8 +16,10 @@ export function sourceIndex(rows: Row[], overrides: Record<string, string>, read
     }
   }
   Object.assign(files, overrides);
-  const pending = new Map<string, Promise<string>>();
-  function load(path: string): Promise<string> {
+  /** @type {Map<string,Promise<string>>} */
+  const pending = new Map();
+  /** @param {string} path */
+  function load(path) {
     if (!Object.hasOwn(files, path)) throw new Error("Unknown source file");
     if (!disk.has(path)) return Promise.resolve(files[path]);
     let job = pending.get(path);

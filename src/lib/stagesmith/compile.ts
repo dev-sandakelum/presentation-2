@@ -1,4 +1,5 @@
 import * as esbuild from "esbuild";
+import { bundleSlide } from "../../../studio/engine/compiler.mjs";
 import fs from "fs/promises";
 import path from "path";
 import crypto from "crypto";
@@ -322,6 +323,7 @@ export async function compileVirtual(
   files: Record<string, string>,
   entry: string,
   load: (path: string) => Promise<string> = async (path) => files[path],
+  scope = "",
 ): Promise<VirtualCompileResult> {
   const errOut = (error: string): VirtualCompileResult => ({
     ok: false,
@@ -337,10 +339,8 @@ export async function compileVirtual(
 
   let entrySource = "";
   const deps = new Set<string>([entry]);
-  const virtual: esbuild.Plugin = {
-    name: "stagesmith-virtual",
-    setup(build) {
-      build.onResolve({ filter: /.*/ }, (args) => {
+  const virtual = {
+      resolve(args: esbuild.OnResolveArgs): esbuild.OnResolveResult {
         const p = args.path;
         if (BARE_ALLOWED.has(p)) return { path: p, external: true };
         if (p === "react-dom") {
@@ -368,8 +368,8 @@ export async function compileVirtual(
           return { errors: [{ text: `Cannot resolve "${p}" — no such file in the project.` }] };
         }
         return { path: resolved, namespace: "ss-virtual" };
-      });
-      build.onLoad({ filter: /.*/, namespace: "ss-virtual" }, async (args) => {
+      },
+      async load(args: esbuild.OnLoadArgs): Promise<esbuild.OnLoadResult> {
         deps.add(args.path);
         const ext = path.posix.extname(args.path);
         if (IMAGE_EXT.includes(ext)) {
@@ -384,23 +384,11 @@ export async function compileVirtual(
         const contents = await load(args.path);
         if (args.path === entry) entrySource = contents;
         return { contents, loader: TEXT_EXT.has(ext) ? loader : "js" };
-      });
-    },
+      },
   };
 
   try {
-    const result = await esbuild.build({
-      entryPoints: [entry],
-      bundle: true,
-      write: false,
-      format: "esm",
-      jsx: "automatic",
-      target: "es2020",
-      logLevel: "silent",
-      sourcemap: false,
-      minify: false,
-      plugins: [virtual],
-    });
+    const result = await bundleSlide(entry, virtual, scope);
     const js = result.outputFiles?.[0]?.text ?? "";
     return {
       ok: true,
