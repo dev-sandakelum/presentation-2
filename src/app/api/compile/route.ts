@@ -1,6 +1,6 @@
 import { compileFile, compileUrlFor, compileVirtual } from "@/lib/stagesmith/compile";
 import { deckExists, deckFiles, readFileInDeck, validDeckId, validRelPath } from "@/lib/stagesmith/store";
-import { mapPool } from "@/lib/stagesmith/parallel";
+import { sourceIndex } from "@/lib/stagesmith/compiler/source-index";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -66,10 +66,10 @@ export async function GET(req: Request) {
 }
 
 /**
- * POST /api/compile — STATELESS compile for browser-stored decks.
- * body: { files: Record<relPath, content>, entry: relPath }
+ * POST /api/compile — server decks read imports on demand from a file index.
+ * Browser decks send { files: Record<relPath, content>, entry: relPath }.
  * → { ok, js, steps, ver } — a single self-contained ESM module the runtime
- * imports from a blob URL. No disk access, so it works on read-only
+ * imports from a blob URL. Browser decks need no disk access on read-only
  * serverless deployments.
  */
 export async function POST(req: Request) {
@@ -77,34 +77,20 @@ export async function POST(req: Request) {
     const body = (await req.json()) as { files?: unknown; entry?: unknown; deckId?: unknown; overrides?: unknown };
     let files = body.files as Record<string, string> | undefined;
     const entry = String(body.entry || "");
+    let sources: ReturnType<typeof sourceIndex> | undefined;
     if (body.deckId !== undefined) {
       const deckId = String(body.deckId);
       if (!validDeckId(deckId) || !(await deckExists(deckId)) || !validRelPath(entry)) {
         return Response.json({ ok: false, error: "Bad deck or entry path" }, { status: 400, headers: CORS });
       }
       const overrides = (body.overrides ?? {}) as Record<string, unknown>;
-      files = {};
-      const rows = await deckFiles(deckId);
-      const textRows = rows.filter((row) => /\.(tsx?|jsx?|css|json)$/i.test(row.path) && row.size <= 1_500_000);
-      // Parallel bounded reads: the old one-file-at-a-time loop made every
-      // stateless compile of a server deck pay the full sum of disk read
-      // latencies. A read failure leaves the file absent (the compiler
-      // reports a normal resolution error), exactly like the old catch.
-      const contents = await mapPool(
-        textRows,
-        (row) => readFileInDeck(deckId, row.path),
-        { concurrency: 8, label: `compile-read:${deckId}` },
-      );
-      for (let i = 0; i < textRows.length; i++) {
-        const content = contents[i];
-        if (!(content instanceof Error)) files[textRows[i].path] = content;
-      }
       for (const [path, content] of Object.entries(overrides)) {
         if (!validRelPath(path) || typeof content !== "string") {
           return Response.json({ ok: false, error: `Invalid live override: ${path}` }, { status: 400, headers: CORS });
         }
-        files[path] = content;
       }
+      sources = sourceIndex(await deckFiles(deckId), overrides as Record<string, string>, (path) => readFileInDeck(deckId, path));
+      files = sources.files;
     }
     if (!files || typeof files !== "object" || Array.isArray(files)) {
       return Response.json({ ok: false, error: "Bad request" }, { status: 400, headers: CORS });
@@ -116,7 +102,7 @@ export async function POST(req: Request) {
         { status: 400, headers: CORS },
       );
     }
-    let total = 0;
+    let total = sources?.diskBytes ?? 0;
     for (const [k, v] of Object.entries(files)) {
       if (typeof k !== "string" || k.length > 200 || k.includes("\\") || k.includes("\0") || k.startsWith("/") || k.split("/").some((s) => s === "" || s === "." || s === "..")) {
         return Response.json({ ok: false, error: `Illegal path: ${k}` }, { status: 400, headers: CORS });
@@ -130,7 +116,7 @@ export async function POST(req: Request) {
       return Response.json({ ok: false, error: "Project too large to compile" }, { status: 400, headers: CORS });
     }
 
-    const result = await compileVirtual(files, entry);
+    const result = await compileVirtual(files, entry, sources?.load);
     return Response.json(result, { headers: CORS });
   } catch (e) {
     return Response.json(

@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { PreviewControls, usePreviewPower } from "./editor/PreviewControls";
 import { ChevronLeft, ChevronRight, Moon, Sun } from "lucide-react";
 import type { DeckJson, SlideEntry, Source, ThemeMode } from "@/lib/stagesmith/types";
 import { StageFrame, resolveCode, type TransitionTiming } from "./StageFrame";
@@ -82,6 +83,9 @@ function useFitStage(margin = 24) {
 export const PreviewPane = memo(function PreviewPane(props: {
   deckId: string;
   deck: DeckJson;
+  move: (delta: number) => void;
+  focus: boolean;
+  toggleFocus: () => void;
   sel: SlideEntry | null;
   themeCss: string;
   version: string;
@@ -97,7 +101,8 @@ export const PreviewPane = memo(function PreviewPane(props: {
   const [step, setStep] = useState(0);
   const [steps, setSteps] = useState(1);
   const fit = useFitStage(24);
-  const reduced = usePrefersReducedMotion();
+  const power = usePreviewPower();
+  const reduced = usePrefersReducedMotion() || power.eco;
   const transition = useMemo<TransitionTiming>(() => ({ ...STUDIO_TRANSITION, reduced }), [reduced]);
 
   useEffect(() => {
@@ -193,9 +198,9 @@ export const PreviewPane = memo(function PreviewPane(props: {
   return (
     <>
       <div className="ss-preview-toolbar">
-        <div className="ss-mode-tabs">
+        <div className="ss-mode-tabs" role="group" aria-label="Preview layers">
           {modeTabs.map(({ m, label }) => (
-            <button key={m} className={`ss-mode-tab ${mode === m ? "on" : ""}`} onClick={() => setMode(m)}>
+            <button key={m} aria-pressed={mode === m} className={`ss-mode-tab ${mode === m ? "on" : ""}`} onClick={() => setMode(m)}>
               {label}
             </button>
           ))}
@@ -234,11 +239,7 @@ export const PreviewPane = memo(function PreviewPane(props: {
             </button>
           </div>
         )}
-        {sel && (
-          <span className="ss-chip">
-            {String(idx + 1).padStart(2, "0")} · {sel.label}
-          </span>
-        )}
+        <PreviewControls index={idx} count={deck.slides.length} move={props.move} {...power} focus={props.focus} toggleFocus={props.toggleFocus} />
       </div>
       <div className="ss-preview-stage" ref={fit.ref}>
         <div
@@ -258,6 +259,7 @@ export const PreviewPane = memo(function PreviewPane(props: {
               themeCss={frameThemeCss}
               mode={sel.theme ?? deck.settings.defaultMode}
               show={SHOW[mode]}
+              pauseEffects={reduced}
               version={version}
               compileVersion={compileVersion}
               step={step}

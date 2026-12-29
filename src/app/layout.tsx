@@ -1,48 +1,17 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Space_Grotesk, Instrument_Sans, JetBrains_Mono, Fraunces } from "next/font/google";
+import "@fontsource-variable/geist";
+import "@fontsource-variable/geist-mono";
+import "@fontsource-variable/space-grotesk";
+import "@fontsource-variable/instrument-sans";
+import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/fraunces/wght-italic.css";
 import "./globals.css";
 import { Toaster } from "@/components/ui/toaster";
 import { SplashController } from "@/components/stagesmith/SplashController";
 import { BRAND_MARK_HTML } from "@/components/stagesmith/brandMark";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
-/* Slidesmith → Chassé type system: Fraunces (brand, italic) · Space Grotesk (display) · Instrument Sans (body) · JetBrains Mono (code) */
-const spaceGrotesk = Space_Grotesk({
-  variable: "--font-space-grotesk",
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
-});
-
-const instrumentSans = Instrument_Sans({
-  variable: "--font-instrument-sans",
-  subsets: ["latin"],
-  weight: "variable",
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  variable: "--font-jetbrains-mono",
-  subsets: ["latin"],
-  weight: "variable",
-});
-
-/* Chassé brand voice — italic Fraunces serif for the brand + titles */
-const fraunces = Fraunces({
-  variable: "--font-fraunces",
-  subsets: ["latin"],
-  style: "italic",
-  weight: "variable",
-});
-
 export const metadata: Metadata = {
+  metadataBase: new URL(process.env.SITE_URL || process.env.VERCEL_PROJECT_PRODUCTION_URL && `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` || "http://localhost:3000"),
   title: "Chassé — slides written as code",
   description: "Chassé studio — a code-first presentation studio. A deck is a folder of TSX slides; edit, preview, present and remote-control it.",
   keywords: ["Chassé", "Chassé studio", "presentation", "slides", "TSX", "Next.js"],
@@ -55,8 +24,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "Chassé",
     description: "Slides written as code",
-    url: "https://chat.z.ai",
-    siteName: "Z.ai",
+    siteName: "Chassé",
     type: "website",
     images: [
       {
@@ -221,7 +189,6 @@ export default function RootLayout({
       lang="en"
       suppressHydrationWarning
       /* font variables live on <html> so :root-level --ss-f* token chains resolve */
-      className={`${geistSans.variable} ${geistMono.variable} ${spaceGrotesk.variable} ${instrumentSans.variable} ${jetbrainsMono.variable} ${fraunces.variable}`}
     >
       <body suppressHydrationWarning className="antialiased bg-background text-foreground">
         {/* theme-correct from the first paint — before anything is visible */}

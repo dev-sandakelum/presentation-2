@@ -1,5 +1,7 @@
 "use client";
 
+import { checkEntryPath, parseDeckTsx } from "./deck-text";
+export { parseDeckTsx } from "./deck-text";
 /**
  * Client-side deck transfer — .smdeck (zip) + .deck.tsx export/import that
  * runs entirely in the browser, so browser-stored decks (hosted deployments,
@@ -116,40 +118,6 @@ const ZIP_MIME: Record<string, string> = {
   ".ttf": "font/ttf",
   ".otf": "font/otf",
 };
-
-function checkEntryPath(p: string): boolean {
-  if (!p || p.length > 200) return false;
-  if (p.includes("\\") || p.includes("\0") || p.startsWith("/")) return false;
-  const parts = p.split("/");
-  return !parts.some((s) => s === "" || s === "." || s === "..");
-}
-
-/** parse `// @file <path>` sections from AI text (mirrors the server importer) */
-export function parseDeckTsx(text: string): { files: Record<string, string>; warnings: string[] } {
-  const warnings: string[] = [];
-  const files: Record<string, string> = {};
-  const buckets = new Map<string, string[]>();
-  let current: string | null = null;
-  for (const line of text.split("\n")) {
-    const m = line.match(/^\/\/\s*@file\s+(.+)$/);
-    if (m) {
-      current = m[1].trim().replace(/^\.?\//, "");
-      if (!checkEntryPath(current)) {
-        warnings.push(`Skipped illegal path "${current}"`);
-        current = null;
-      } else if (!buckets.has(current)) {
-        buckets.set(current, []);
-      }
-    } else if (current !== null) {
-      buckets.get(current)!.push(line);
-    } else if (line.trim()) {
-      if (!warnings.some((w) => w.includes("before the first")))
-        warnings.push("Text before the first // @file marker was ignored");
-    }
-  }
-  for (const [p, ls] of buckets) files[p] = ls.join("\n");
-  return { files, warnings };
-}
 
 interface ParsedProject {
   files: Record<string, string>;

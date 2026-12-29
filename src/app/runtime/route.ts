@@ -23,7 +23,7 @@ async function vendorVer(): Promise<string> {
 /** GET /runtime?f=<frameId> — the sandboxed Stage Runtime document */
 export async function GET(req: Request) {
   const url = new URL(req.url);
-  const frameId = url.searchParams.get("f") || "boot";
+  const frameId = (url.searchParams.get("f") || "boot").replace(/[^a-zA-Z0-9_-]/g, "");
   const ver = await vendorVer();
   const template = await readFile(path.join(process.cwd(), "public", "runtime.html"), "utf8");
   const html = template

@@ -2,6 +2,7 @@
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, memo } from "react";
 import {
+  Search,
   FileUp,
   Import,
   Moon,
@@ -21,6 +22,9 @@ import type { DeckJson, Source, ThemeMode } from "@/lib/stagesmith/types";
 import { requestDeckAccess, pickFolderAgain } from "@/lib/stagesmith/permission";
 import { useAccessStates } from "@/hooks/useDeviceAccess";
 import { AccessChip } from "./AccessBanner";
+import { DeckTitle } from "./editor/DeckTitle";
+import { StudioSearch } from "./editor/StudioSearch";
+import "./editor/workspace.css";
 import { Filmstrip } from "./Filmstrip";
 import { PreviewPane } from "./PreviewPane";
 import { CodePane, type CodeTab, type GotoError } from "./CodePane";
@@ -31,8 +35,11 @@ import { SplashVeil } from "./LoadingScreen";
 import { useSync } from "@/hooks/useSync";
 import { useUiTheme, hydrateUiTheme } from "@/hooks/useUiTheme";
 import { useSaveQueue, readRecoverySnapshot } from "@/hooks/useSaveQueue";
-import { setLiveCompileOverrides, resolveModule, setDeckFileStamps, markBufferPristine } from "@/lib/stagesmith/client";
-import { isExternalSignature, mayWriteContent } from "@/lib/stagesmith/save-safety";
+import { useStudioPreview } from "@/hooks/useStudioPreview";
+import { useFolderWatch } from "@/hooks/useFolderWatch";
+import { deferCaptures } from "@/lib/stagesmith/thumbnails";
+import { resolveModule, setDeckFileStamps, markBufferPristine } from "@/lib/stagesmith/client";
+import { mayWriteContent } from "@/lib/stagesmith/save-safety";
 import { download, type SsNav } from "./shared";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -116,10 +123,13 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   const [deck, setDeck] = useState<DeckJson | null>(initialBundle?.deck ?? null);
   const [themeCss, setThemeCss] = useState(initialBundle?.themeCss ?? "");
   const [version, setVersion] = useState(initialBundle?.signature ?? "boot");
+  const [search, setSearch] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const toggleFocus = useCallback(() => setFocus(f => !f), []);
   const [selId, setSelId] = useState<string | null>(null);
   const [buffers, setBuffers] = useState<Record<string, string>>({});
   const [fileLoadErrors, setFileLoadErrors] = useState<Record<string, string>>({});
-  const [compileRevision, setCompileRevision] = useState(0);
+  const compileRevision = useStudioPreview(deckId, buffers);
   const [dirty, setDirty] = useState<Record<string, boolean>>({});
   // collapsed by default (fresh first load) — the persisted choice is read on mount
   const [codeMinimized, setCodeMinimized] = useState(true);
@@ -336,18 +346,13 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   buffersRef.current = buffers;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
-  useEffect(() => {
-    setLiveCompileOverrides(deckId, buffers);
-    const timer = setTimeout(() => setCompileRevision((n) => n + 1), 180);
-    return () => clearTimeout(timer);
-  }, [deckId, buffers]);
+
 
   /* ---------- folder polling: serialize polls and never clear editor buffers ---------- */
   const versionRef = useRef(version);
   versionRef.current = version;
   const bundleRef = useRef(bundle);
   bundleRef.current = bundle;
-  const pollBusyRef = useRef(false);
   const confirmedEmptyRef = useRef(new Set<string>());
   const reloadChangedFiles = useCallback(async (signature: string) => {
     const b = await api.refreshDeck(deckId);
@@ -378,6 +383,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     const reloadConflicts = conflicts.length === 0 || window.confirm(
       `Files changed outside Chassé: ${conflicts.join(", ")}\n\nOK: Reload those files (discard local edits).\nCancel: Keep your edits; they will remain unsaved.`,
     );
+    const beforeReads = buffersRef.current;
     const toRead = textChanged.filter((p) => {
       if (conflicts.includes(p) && !reloadConflicts) return false;
       return nextPaths.has(p);
@@ -394,6 +400,8 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
       console.error(`[folder-poll] couldn't read a changed file`, readError);
       throw readError;
     }
+    // A keystroke during a slow disk read must never be overwritten. Retry on the next poll.
+    if (textChanged.some(p => beforeReads[p] !== buffersRef.current[p])) return;
     const replacements: Record<string, string> = {};
     for (const slot of readSlots) {
       if (slot instanceof Error) continue;
@@ -417,26 +425,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     });
     toast({ title: "Deck folder changes applied", description: `${changed.length} file(s) refreshed` });
   }, [deckId, toast]);
-  useEffect(() => {
-    let disposed = false;
-    const timer = setInterval(async () => {
-      if (pollBusyRef.current || !deck) return;
-      pollBusyRef.current = true;
-      try {
-        const sig = await api.poll(deckId);
-        if (disposed || !isExternalSignature(sig, versionRef.current)) return;
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        const stableSig = await api.poll(deckId);
-        if (disposed || stableSig !== sig || !isExternalSignature(stableSig, versionRef.current)) return;
-        await reloadChangedFiles(stableSig);
-      } catch (e) {
-        console.warn("[folder-poll] refresh failed", e);
-      } finally {
-        pollBusyRef.current = false;
-      }
-    }, 1500);
-    return () => { disposed = true; clearInterval(timer); };
-  }, [deckId, deck, reloadChangedFiles]);
+  const watchOffline = useFolderWatch(deckId, !!deck, versionRef, reloadChangedFiles);
 
   /** merge an in-app file write (create/upload/delete) into the bundle's
    *  file rows — optimistic, additive/removal only, so a later refresh from
@@ -479,7 +468,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     },
   });
 
-  /** write every pending buffer before a git commit — Ctrl+S semantics,
+  /** Write pending buffers before leaving the editor, exporting or committing — Ctrl+S semantics,
    *  then wait (bounded) until the dirty set is empty */
   const flushSave = useCallback(async () => {
     if (!Object.values(dirtyRef.current).some(Boolean)) return;
@@ -487,9 +476,25 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     const t0 = Date.now();
     while (Date.now() - t0 < 10_000) {
       if (!Object.values(dirtyRef.current).some(Boolean)) return;
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 60));
     }
+    throw new Error("Changes are still pending. Wait for Saved or retry the save.");
   }, [save]);
+
+  const leaving = useRef(false);
+  const leaveEditor = useCallback(async (index?: number) => {
+    if (leaving.current) return;
+    leaving.current = true;
+    try {
+      await flushSave();
+      if (index === undefined) nav.library();
+      else nav.present(deckId, index);
+    } catch (error) {
+      toast({ title: "Still saving", description: (error as Error).message, variant: "destructive" });
+    } finally {
+      leaving.current = false;
+    }
+  }, [deckId, flushSave, nav, toast]);
 
   const onBufferChange = useCallback(
     (path: string, content: string) => {
@@ -502,10 +507,12 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
         if (!window.confirm(`Replace the non-empty file ${path} with an empty file?`)) return;
         confirmedEmptyRef.current.add(path);
       }
+      if (content === prior) return;
+      deferCaptures();
       // undo capture (debounced per file)
       const prevTimer = undoTimers.current[path];
       if (prevTimer) clearTimeout(prevTimer);
-      undoRef.current.push({ path, content: buffersRef.current[path] ?? "" });
+      if (!prevTimer || undoRef.current.at(-1)?.path !== path) undoRef.current.push({ path, content: prior });
       if (undoRef.current.length > 200) undoRef.current.shift();
       redoRef.current = [];
       undoTimers.current[path] = setTimeout(() => delete undoTimers.current[path], 600);
@@ -563,6 +570,8 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   }, [save.phase, save.error, toast]);
 
   const undo = useCallback(() => {
+    for (const timer of Object.values(undoTimers.current)) clearTimeout(timer);
+    for (const path of Object.keys(undoTimers.current)) delete undoTimers.current[path];
     const step = undoRef.current.pop();
     if (!step) return;
     redoRef.current.push({ path: step.path, content: buffersRef.current[step.path] ?? "" });
@@ -615,12 +624,19 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   /* ---------- keyboard ---------- */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || search || document.querySelector('[role="dialog"], [role="menu"]')) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearch(true);
+        return;
+      }
+      if (e.key === "Escape" && focus) { setFocus(false); return; }
       if (e.metaKey || e.ctrlKey || e.altKey) {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
           e.preventDefault();
           save.saveNow(); // skip the debounce — save immediately
         }
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
           e.preventDefault();
           if (e.shiftKey) redo();
           else undo();
@@ -633,13 +649,15 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
       }
       if (e.key === "F5") {
         e.preventDefault();
-        nav.present(deckId, 0);
+        void leaveEditor(0);
         return;
       }
       // arrow travel — never while typing in the editor / an input, never
       // inside an open menu, and never when something else handled the key
       if (e.defaultPrevented || isEditableTarget(e.target)) return;
       switch (e.key) {
+        case "t": case "T": setUiTheme(); break;
+        case "q": case "Q": setQrOpen(true); break;
         case "ArrowRight":
         case "ArrowDown":
         case "PageDown":
@@ -664,7 +682,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [save, undo, redo, nav, deckId, toggleCodeMin, stepSlide, selectIndex]);
+  }, [save, undo, redo, nav, deckId, toggleCodeMin, stepSlide, selectIndex, focus, search, setUiTheme, leaveEditor]);
 
   /* ---------- sync (presence + token for QR) ---------- */
   const sync = useSync(deckId, "editor", null, deck?.slides);
@@ -980,48 +998,26 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
   }
 
   return (
-    <div className="ss-app">
-      {/* top bar */}
+    <div className={`ss-app ss-workspace${focus ? " is-focused" : ""}`}>
+      {search && (
+        <StudioSearch slides={slides} current={selId} select={select} close={() => setSearch(false)}
+          present={() => void leaveEditor(Math.max(0, selIndex))} theme={() => setUiTheme()}
+          code={() => { setFocus(false); toggleCodeMin(); }} remote={() => setQrOpen(true)} save={save.saveNow} />
+      )}
       <header className="ss-topbar">
-        <div className="ss-brand" onClick={nav.library} title="Back to library">
+        <button className="ss-brand" onClick={() => void leaveEditor()} title="Back to library">
           <span className="ss-brand-mark"><BrandLogo size={22} showImage /></span>
           <span className="ss-brand-name">Chassé</span>
           <span className="ss-brand-sub">studio</span>
-        </div>
+        </button>
         <span className="ss-divider" />
-        <input
-          value={title}
-          onChange={(e) => setDeck((d) => (d ? { ...d, title: e.target.value } : d))}
-          onBlur={async (e) => {
-            const t = e.target.value.trim() || "Untitled deck";
-            if (t !== deck.title) {
-              try {
-                applyDeck(await api.patchDeck(deckId, { title: t }));
-              } catch (err) {
-                toast({ title: "Rename failed", description: (err as Error).message, variant: "destructive" });
-              }
-            }
-          }}
-          spellCheck={false}
-          style={{
-            background: "transparent",
-            border: "0",
-            borderBottom: "1px dashed transparent",
-            borderRadius: 0,
-            color: "var(--ss-ink)",
-            font: "600 14px var(--ss-fb)",
-            padding: "5px 2px",
-            width: 280,
-            outline: "none",
-            transition: "border-color .2s",
-          }}
-          onFocus={(e) => {
-            e.currentTarget.style.borderBottomColor = "var(--ss-hovline)";
-          }}
-          onBlurCapture={(e) => {
-            e.currentTarget.style.borderBottomColor = "transparent";
-          }}
-        />
+        <DeckTitle key={deckId} title={title} rename={async next => {
+          try {
+            applyDeck(await api.patchDeck(deckId, { title: next }));
+          } catch (err) {
+            toast({ title: "Rename failed", description: (err as Error).message, variant: "destructive" });
+          }
+        }} />
         {(() => {
           /* toolbar save status: Saved · Unsaved · Saving… · Failed (with
            * reason + retry) — the chip itself is the retry button */
@@ -1087,11 +1083,15 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
             device sync
           </span>
         )}
-        <span className="ss-chip">
+        {watchOffline && <span role="status" className="ss-chip warn">Retrying folder sync…</span>}
+        {sync.remotes > 0 && <span className="ss-chip">
           <span className="dot" style={{ background: sync.connected ? "var(--ss-ok)" : "var(--ss-faint)" }} />
-          {sync.remotes > 0 ? `${sync.remotes} phone${sync.remotes > 1 ? "s" : ""} connected` : "sync idle"}
-        </span>
-        <div style={{ flex: 1 }} />
+          {sync.remotes} phone{sync.remotes > 1 ? "s" : ""} connected
+        </span>}
+        <div className="ss-tools-space" style={{ flex: 1 }} />
+        <button className="ss-btn ss-find" onClick={() => setSearch(true)} title="Find slides and actions (Ctrl+K)" aria-label="Find slides and actions">
+          <Search size={14} /><span>Find</span><kbd>Ctrl K</kbd>
+        </button>
         <button
           className="ss-btn ss-btn-icon"
           onClick={() => setUiTheme()}
@@ -1109,7 +1109,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button className="ss-btn" title="Import a slide into this deck">
-              <FileUp size={15} /> Import
+              <FileUp size={15} /> <span>Import</span>
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent style={{ background: "var(--ss-pop)", borderColor: "var(--ss-line)", color: "var(--ss-ink)" }}>
@@ -1119,14 +1119,15 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <button className="ss-btn">
-              <Import size={15} /> Export
+            <button className="ss-btn" title="Export deck">
+              <Import size={15} /> <span>Export</span>
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent style={{ background: "var(--ss-pop)", borderColor: "var(--ss-line)", color: "var(--ss-ink)" }}>
             <DropdownMenuItem
               onClick={async () => {
                 try {
+                  await flushSave();
                   const { url, filename } = await api.exportDeck(deckId, "smdeck");
                   download(url, filename);
                 } catch (e) {
@@ -1139,6 +1140,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
             <DropdownMenuItem
               onClick={async () => {
                 try {
+                  await flushSave();
                   const { url, filename } = await api.exportDeck(deckId, "deck.tsx");
                   download(url, filename);
                 } catch (e) {
@@ -1187,9 +1189,9 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
             repository on main (the component hides itself otherwise) */}
         <GitPanel deckId={deckId} version={version} flushSave={flushSave} />
         <button className="ss-btn" onClick={() => setQrOpen(true)} title="Open QR panel">
-          <QrCode size={15} /> QR
+          <QrCode size={15} /> <span>QR</span>
         </button>
-        <button className="ss-btn ss-btn-acc" onClick={() => nav.present(deckId, 0)} title="Present (F5 from start)">
+        <button className="ss-btn ss-btn-acc" onClick={() => void leaveEditor(0)} aria-label="Present" title="Present (F5 from start)">
           <Presentation size={15} /> Present
         </button>
         <DropdownMenu>
@@ -1199,13 +1201,13 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent style={{ background: "var(--ss-pop)", borderColor: "var(--ss-line)", color: "var(--ss-ink)" }}>
-            <DropdownMenuItem onClick={() => nav.present(deckId, 0)}>
+            <DropdownMenuItem onClick={() => void leaveEditor(0)}>
               <Play size={13} /> From start
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() => {
                 const idx = slides.findIndex((s) => s.id === selId);
-                nav.present(deckId, Math.max(0, idx));
+                void leaveEditor(Math.max(0, idx));
               }}
             >
               <Play size={13} /> From current slide ({slides.findIndex((s) => s.id === selId) + 1 || 1})
@@ -1215,7 +1217,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
       </header>
 
       {/* body */}
-      <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+      <div className="ss-editor-body">
         <Filmstrip
           deckId={deckId}
           deck={deck}
@@ -1241,6 +1243,9 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
         >
           <div className="ss-preview-main">
             <PreviewPane
+              move={stepSlide}
+              focus={focus}
+              toggleFocus={toggleFocus}
               deckId={deckId}
               deck={deck}
               sel={sel}
@@ -1259,6 +1264,18 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
               onPointerUp={onHResizerUp}
               onPointerCancel={onHResizerUp}
               role="separator"
+              tabIndex={0}
+              aria-label="Code panel height"
+              aria-valuemin={0}
+              aria-valuemax={Math.max(codeH, wrapRef.current?.clientHeight ?? 900)}
+              aria-valuenow={codeH}
+              onKeyDown={e => {
+                if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                e.preventDefault();
+                const next = clampCodeH(codeH + (e.key === "ArrowUp" ? 24 : -24));
+                setCodeH(next);
+                try { localStorage.setItem(CODE_H_KEY, String(next)); } catch { /* session only */ }
+              }}
               aria-orientation="horizontal"
               title="Drag to resize the code panel"
             />
@@ -1270,6 +1287,20 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
               onPointerMove={onResizerMove}
               onPointerUp={onResizerUp}
               onPointerCancel={onResizerUp}
+              role="separator"
+              tabIndex={0}
+              aria-label="Code panel width"
+              aria-orientation="vertical"
+              aria-valuemin={CODE_SIDE_MIN_W}
+              aria-valuemax={CODE_SIDE_MAX_W}
+              aria-valuenow={codeSideW}
+              onKeyDown={e => {
+                if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                e.preventDefault();
+                const next = clampSideW(codeSideW + (e.key === "ArrowLeft" ? 24 : -24));
+                setCodeSideW(next);
+                try { localStorage.setItem(CODE_SIDE_W_KEY, String(next)); } catch { /* session only */ }
+              }}
               title="Drag to resize the code panel"
             />
           )}
@@ -1346,6 +1377,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
                 if (Number.isFinite(n)) selectIndex(n - 1);
                 e.currentTarget.blur();
               } else if (e.key === "Escape") {
+                e.currentTarget.value = String(selIndex + 1);
                 e.currentTarget.blur();
               }
             }}
@@ -1364,7 +1396,7 @@ export function DashboardView({ deckId, nav, initialBundle }: { deckId: string; 
           <kbd>F5</kbd> present
         </span>
         <span className="kbd-hints">
-          <kbd>O</kbd> overview
+          <kbd>Ctrl</kbd>+<kbd>K</kbd> find
         </span>
         <span className="kbd-hints">
           <kbd>T</kbd> theme

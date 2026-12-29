@@ -386,6 +386,7 @@ export function liveSignatureFor(deckId: string, path: string, version: string |
 /** concurrent resolveModule calls for the same request share ONE compile —
  *  the preview, the filmstrip diagnostics and the thumbnail pipeline all
  *  ask for the same modules at the same time */
+const latestCompile = new Map<string, symbol>();
 const inflightModules = new Map<string, Promise<ModuleInfo>>();
 type ModulePriority = "selected" | "normal" | "background";
 const MODULE_CONCURRENCY = 4;
@@ -504,6 +505,8 @@ export function resolveModule(deckId: string, path: string, version: string | nu
   }
   // stamps are taken NOW: an edit that lands while the compile runs must
   // invalidate the result it produces
+  const token = Symbol();
+  latestCompile.set(key, token);
   const stampNow = (dep: string) => stampFor(deckId, dep, version, overrides);
   const compilePhase = `stagesmith:compile:${deckId}:${path}:${version}`;
   let p!: Promise<ModuleInfo>;
@@ -539,7 +542,7 @@ export function resolveModule(deckId: string, path: string, version: string | nu
             ? { url: null, code: data.js ?? "", ver: data.ver ?? "", steps: data.steps || 1, error: null, deps: data.deps }
             : { url: null, code: null, ver: "err", steps: 1, error: data.error || "Compile failed" };
         }
-        if (!info.error) {
+        if (!info.error && latestCompile.get(key) === token) {
           const deps = info.deps && info.deps.length ? info.deps : [path];
           const stamps: Record<string, string> = {};
           for (const dep of deps) stamps[dep] = stampNow(dep);
@@ -580,6 +583,7 @@ export function resolveModule(deckId: string, path: string, version: string | nu
       }
     }
   }).finally(() => {
+    if (latestCompile.get(key) === token) latestCompile.delete(key);
     if (inflightModules.get(requestKey) === p) inflightModules.delete(requestKey);
   });
   inflightModules.set(requestKey, p);

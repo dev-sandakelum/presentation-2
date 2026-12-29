@@ -36,52 +36,6 @@ export interface GotoError {
   nonce: number;
 }
 
-/**
- * Format a TSX buffer once, when it first appears in the editor
- * (fix-list item 2). The result is applied through onBufferChange, so it
- * is a single undoable edit that autosaves like any other change.
- */
-function useFormatOnOpen(
-  path: string | null,
-  content: string | undefined,
-  apply: (formatted: string) => void,
-) {
-  const doneRef = useRef<Set<string>>(new Set());
-  const busyRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!path || content === undefined) return;
-    if (!FORMATABLE_EXT.test(path) || doneRef.current.has(path) || busyRef.current === path) return;
-    // Deferred to idle time: Prettier (main thread, ~1 MB chunk on first use)
-    // used to run the moment a slide opened — on the slide-switch critical
-    // path — and its result autosaved, which moved the deck signature and
-    // recompiled the whole deck. Now it waits until the switch has settled,
-    // and a slide only passed through during fast travel is never formatted.
-    let cancelled = false;
-    let idle: number | null = null;
-    const run = async () => {
-      if (cancelled) return;
-      busyRef.current = path;
-      const formatted = await formatTsx(content);
-      if (cancelled) {
-        busyRef.current = null;
-        return;
-      }
-      if (formatted !== content) apply(formatted);
-      doneRef.current.add(path);
-      busyRef.current = null;
-    };
-    const timer = setTimeout(() => {
-      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(() => void run(), { timeout: 1500 });
-      else void run();
-    }, 350);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-      if (idle !== null && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idle);
-    };
-  }, [path, content, apply]);
-}
-
 export const CodePane = memo(function CodePane(props: {
   deckId: string;
   deck: DeckJson;
@@ -148,7 +102,7 @@ export const CodePane = memo(function CodePane(props: {
       const content = buffersRef.current[path];
       if (content === undefined) return;
       const formatted = await formatTsx(content);
-      if (formatted !== content) {
+      if (formatted !== content && buffersRef.current[path] === content) {
         changeRef.current(path, formatted);
         toast({ title: "Formatted", description: path });
       }
@@ -169,14 +123,6 @@ export const CodePane = memo(function CodePane(props: {
     return () => window.removeEventListener("keydown", onKey);
   }, [formatActive]);
 
-  // format-on-open for the slide file
-  const applySlideFormat = useCallback(
-    (formatted: string) => {
-      if (slidePath) changeRef.current(slidePath, formatted);
-    },
-    [slidePath],
-  );
-  useFormatOnOpen(tab === "slide" ? slidePath || null : null, tab === "slide" ? buffers[slidePath] : undefined, applySlideFormat);
 
   // load buffer for the active file
   useEffect(() => {
@@ -261,7 +207,10 @@ export const CodePane = memo(function CodePane(props: {
           paste: (e) => {
             const text = e.clipboardData?.getData("text/plain") ?? "";
             if (/\n/.test(text.trim())) {
-              setTimeout(() => formatActiveRef.current(), 60);
+              const target = activeFileRef.current;
+              setTimeout(() => {
+                if (target === activeFileRef.current) void formatActiveRef.current();
+              }, 60);
             }
           },
         }),
@@ -308,6 +257,7 @@ export const CodePane = memo(function CodePane(props: {
           {tabs.map((t) => (
             <button
               key={t.key}
+              aria-pressed={tab === t.key}
               className={`ss-code-tab ${tab === t.key ? "on" : ""}`}
               onClick={() => {
                 props.onTab(t.key);
@@ -510,13 +460,6 @@ function SourceEditor(props: {
     };
   }, [codePath, activeFileRef]);
 
-  const applyFormat = useCallback(
-    (formatted: string) => {
-      if (codePath) props.onBufferChange(codePath, formatted);
-    },
-    [codePath],
-  );
-  useFormatOnOpen(codePath, codePath ? props.buffers[codePath] : undefined, applyFormat);
 
   const setSource = (source: Source | undefined) => {
     if (scope === "override" && sel) {

@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import {
   DECKS_ROOT,
+  validRelPath,
   createDeckAtRoot,
   deckExists,
   slugify,
@@ -28,7 +29,11 @@ export async function POST(req: Request) {
       return Response.json({ error: "Bad location" }, { status: 400 });
     }
 
-    const parent = path.resolve(location);
+    if (!validRelPath(name) || name.includes("/") || name.includes(":")) {
+      return Response.json({ error: "Use a single folder name" }, { status: 400 });
+    }
+    // User-selected runtime folders are never application build inputs.
+    const parent = path.resolve(/* turbopackIgnore: true */ location);
     const st = await fs.stat(parent).catch(() => null);
     if (!st || !st.isDirectory()) {
       return Response.json({ error: `Location is not a folder: ${parent}` }, { status: 400 });
@@ -51,13 +56,13 @@ export async function POST(req: Request) {
     }
 
     // the project folder itself
-    const root = path.join(parent, name);
-    const est = await fs.stat(root).catch(() => null);
+    const root = path.join(/* turbopackIgnore: true */ parent, name);
+    const est = await fs.stat(/* turbopackIgnore: true */ root).catch(() => null);
     if (est) {
       if (!est.isDirectory()) {
         return Response.json({ error: `“${name}” exists and is not a folder` }, { status: 400 });
       }
-      const inside = await fs.readdir(root);
+      const inside = await fs.readdir(/* turbopackIgnore: true */ root);
       if (inside.length > 0) {
         return Response.json(
           { error: `Folder “${name}” already exists and is not empty` },
@@ -72,7 +77,7 @@ export async function POST(req: Request) {
     const deck = await createDeckAtRoot(deckId, name, files, root);
 
     // link into the library when the project lives outside decks/
-    const resolved = path.resolve(root);
+    const resolved = path.resolve(/* turbopackIgnore: true */ root);
     const internal =
       resolved === DECKS_ROOT || resolved.startsWith(DECKS_ROOT + path.sep);
     if (!internal) {

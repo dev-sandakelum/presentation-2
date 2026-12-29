@@ -265,9 +265,25 @@ ok(existsSync(join(deckDir, deckId, "deck.json")), "deck.json on disk");
 const deckJson = JSON.parse(readFileSync(join(deckDir, deckId, "deck.json"), "utf8"));
 ok(deckJson.title === "E2E Desktop Deck", "deck.json has the typed title");
 
+const deckTitle = page.getByRole("textbox", { name: "Deck title" });
+await deckTitle.fill("Renamed studio deck");
+await deckTitle.press("Enter");
+await page.waitForFunction(() => document.querySelector(".ss-deck-title input")?.readOnly === false);
+ok(JSON.parse(readFileSync(join(deckDir, deckId, "deck.json"), "utf8")).title === "Renamed studio deck", "renamed title was persisted");
+await page.getByRole("button", { name: "Focus preview" }).click();
+ok(await page.locator(".ss-filmstrip").isHidden(), "focus mode hides the filmstrip");
+await page.keyboard.press("Escape");
+await page.getByRole("button", { name: "Find slides and actions" }).click();
+await page.locator("[cmdk-input]").fill(deckJson.slides[1].label);
+await page.locator("[cmdk-item]").first().click();
+ok((await page.locator(".ss-preview-count").textContent()).startsWith("2 /"), "search jumps to a slide");
+await page.getByRole("button", { name: "Previous slide" }).click();
+await page.waitForTimeout(350);
 console.log("\n3. edit → save queue → content on disk");
-// click into the CodeMirror editor of the selected slide and type
+// Open the collapsed dock before interacting with its editor.
+await page.locator(".ss-code-tabs").getByRole("button", { name: "Slide", exact: true }).click();
 await page.locator(".cm-content").first().click();
+await page.keyboard.press("Control+Home");
 await page.keyboard.type("// AUDIT-E2E-EDIT\n");
 await page.waitForTimeout(400);
 const chipDuringUnsaved = await page.evaluate(() =>
@@ -289,6 +305,7 @@ await page.reload({ waitUntil: "domcontentloaded" });
 await page.waitForSelector(".cm-content", { timeout: 20000 });
 await page.waitForTimeout(2500);
 const afterReload = await page.evaluate(() => document.querySelector(".cm-content")?.textContent || "");
+ok(await deckTitle.inputValue() === "Renamed studio deck", "title survives reload");
 ok(afterReload.includes("AUDIT-E2E-EDIT"), "edit survives the reload (re-read from disk)");
 
 console.log("\n5. in-app PromptDialog replaces window.prompt (New file)");
@@ -301,8 +318,7 @@ await page.evaluate(() => {
   };
 });
 // open the BG code editor and click "New file"
-await page.getByRole("button", { name: "BG", exact: true }).nth(1).click().catch(() => {});
-await page.getByRole("button", { name: "BG", exact: true }).first().click().catch(() => {});
+await page.locator(".ss-code-tabs").getByRole("button", { name: "BG", exact: true }).click();
 await page.waitForTimeout(400);
 await page.locator('button[title="New file"], button:has-text("New file")').first().click().catch(() => {});
 await page.waitForTimeout(600);

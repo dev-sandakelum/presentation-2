@@ -11,7 +11,7 @@ import {
 } from "@dnd-kit/core";
 import {
   SortableContext,
-  verticalListSortingStrategy,
+  rectSortingStrategy,
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -157,7 +157,7 @@ export const Filmstrip = memo(function Filmstrip(props: {
       </div>
       <div className="ss-filmstrip-list ss-scroll">
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-          <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+          <SortableContext items={ids} strategy={rectSortingStrategy}>
             {deck.slides.map((s, i) => (
               <SortableThumb
                 key={s.id}
@@ -264,7 +264,7 @@ const SortableThumb = memo(function SortableThumb(props: {
     const el = itemRef.current;
     if (!el) return;
     const reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
+    el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: reduced ? "auto" : "smooth" });
   }, [selected]);
 
   // fix-list item 5: the dot means a *background* override — nothing else
@@ -291,6 +291,15 @@ const SortableThumb = memo(function SortableThumb(props: {
           <div
             className={`ss-thumb-item ${selected ? "sel" : ""}`}
             onClick={onSelect}
+            tabIndex={0}
+            aria-current={selected ? "true" : undefined}
+            aria-label={entry.label}
+            onKeyDown={e => {
+              if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                onSelect();
+              }
+            }}
             title={entry.label}
           >
             <div className="ss-thumb">
@@ -335,7 +344,7 @@ const SortableThumb = memo(function SortableThumb(props: {
                 >
                   <GripVertical size={13} />
                 </span>
-                <span
+                <button
                   className="ss-thumb-act"
                   title="Duplicate"
                   onClick={(e) => {
@@ -344,8 +353,8 @@ const SortableThumb = memo(function SortableThumb(props: {
                   }}
                 >
                   <Copy size={12} />
-                </span>
-                <span
+                </button>
+                <button
                   className="ss-thumb-act del"
                   title="Delete"
                   onClick={(e) => {
@@ -354,7 +363,7 @@ const SortableThumb = memo(function SortableThumb(props: {
                   }}
                 >
                   <Trash2 size={12} />
-                </span>
+                </button>
               </div>
               {renaming && (
                 <input

@@ -42,6 +42,7 @@ export interface StageFrameProps {
   mode: ThemeMode;
   show?: { bg: boolean; content: boolean; overlay: boolean };
   staticMode?: boolean;
+  pauseEffects?: boolean;
   /** thumbnail frames report failures to their corner badge, never a full error card */
   thumbnail?: boolean;
   loadPriority?: "selected" | "normal" | "background";
@@ -115,7 +116,7 @@ export function StageFrame(props: StageFrameProps) {
   const {
     deckId, slide, deckBg, deckOverlay, commonOverlay: commonOverlayProp, themeCss, mode,
     show = { bg: true, content: true, overlay: true },
-    staticMode = false, thumbnail = false, loadPriority, version, step, slideIndex, slideTotal,
+    staticMode = false, pauseEffects = false, thumbnail = false, loadPriority, version, step, slideIndex, slideTotal,
     compileVersion,
     className, interactive = false, transition = null, preloadUrls, onSteps, onRuntimeError,
   } = props;
@@ -291,6 +292,7 @@ export function StageFrame(props: StageFrameProps) {
       css: themeCss,
       mode,
       static: staticMode,
+      pauseEffects,
       thumbnail,
       managedErrors: true,
       scale,
@@ -319,7 +321,7 @@ export function StageFrame(props: StageFrameProps) {
       slideTotal,
     });
   }, [
-    frameId, themeCss, mode, staticMode, thumbnail, scale, deckId,
+    frameId, themeCss, mode, staticMode, pauseEffects, thumbnail, scale, deckId,
     slideId, slideMod, slideMeta?.error, bgMod, overlayMod, commonOverlayMod,
     bgKey, overlayKey, showKey, slideIndex, slideTotal, assetMap, assetBase,
   ]);

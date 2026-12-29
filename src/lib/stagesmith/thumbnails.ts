@@ -770,7 +770,19 @@ function nextJob(): CaptureJob | null {
   return captureQueue.shift()!;
 }
 
+let typingTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** Let the live preview win over rasterization while edits are arriving. */
+export function deferCaptures() {
+  clearTimeout(typingTimer);
+  typingTimer = setTimeout(() => {
+    typingTimer = undefined;
+    pumpCapture();
+  }, 750);
+}
+
 function pumpCapture(): void {
+  if (typingTimer) return;
   if (capturing || typeof document === "undefined") return;
   if (document.hidden) return; // rAF is paused in hidden tabs — resume on visibilitychange
   const job = nextJob();

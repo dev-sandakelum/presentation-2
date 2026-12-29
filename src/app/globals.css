@@ -157,3 +157,12 @@ html[data-ss-theme="light"] {
     font-family: var(--font-instrument-sans), var(--font-geist-sans), system-ui, sans-serif;
   }
 }
+
+:root {
+  --font-geist-sans: "Geist Variable";
+  --font-geist-mono: "Geist Mono Variable";
+  --font-instrument-sans: "Instrument Sans Variable";
+  --font-jetbrains-mono: "JetBrains Mono Variable";
+  --font-space-grotesk: "Space Grotesk Variable";
+  --font-fraunces: "Fraunces Variable";
+}

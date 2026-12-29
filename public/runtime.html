@@ -31,6 +31,10 @@
   .ss-overlay{z-index:2;pointer-events:none}
   /* background crossfade slots — stacked siblings, later ones paint on top */
   .ss-bg-slot{position:absolute;inset:0}
+  @font-face{font-family:'Space Grotesk';font-weight:300 700;font-display:swap;src:url('/api/stage-font/space-grotesk') format('woff2')}
+  @font-face{font-family:'Instrument Sans';font-weight:400 700;font-display:swap;src:url('/api/stage-font/instrument-sans') format('woff2')}
+  @font-face{font-family:'JetBrains Mono';font-weight:100 800;font-display:swap;src:url('/api/stage-font/jetbrains-mono') format('woff2')}
+  @font-face{font-family:'Fraunces';font-weight:100 900;font-style:italic;font-display:swap;src:url('/api/stage-font/fraunces') format('woff2')}
   .ss-static *{animation:none !important;transition:none !important}
   .ss-thumbnail #errcard{display:none !important}
   #errcard{
@@ -597,9 +601,15 @@ function themeStyle() {
  *  mid-transition so the fixed overlay (progress bar, slide number) does not
  *  refresh while the content is still animating; the caller applies the store
  *  bits with applyStore() at the ENTER phase instead. */
+// Local aliases for the four stock families. Preserve all custom theme imports.
+function stageTheme(css) {
+  return css.replace("@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Fraunces:ital,wght@1,500;1,600&display=swap');", "");
+}
+
 function applyChrome(next, deferStore) {
   const styleEl = themeStyle();
-  styleEl.textContent = next.css || "";
+  const css = stageTheme(next.css || "");
+  if (styleEl.textContent !== css) styleEl.textContent = css;
   if (!deferStore) {
     document.documentElement.dataset.theme = next.mode;
     rootEl.dataset.theme = next.mode;
@@ -612,6 +622,7 @@ function applyChrome(next, deferStore) {
 function initStore(next) {
   stagesmith.initRuntime({
     staticMode: !!next.static,
+    pauseEffects: !!next.pauseEffects,
     mode: next.mode,
     assetBase: next.assetBase || "",
     assetMap: next.assetMap || null,
@@ -964,7 +975,12 @@ async function captureStage(req) {
     // Google-font @imports are fetched and inlined ONCE per theme CSS, then
     // reused by every capture in this frame (it is the expensive part).
     let value = "";
-    try { value = await lib.getFontEmbedCSS(rootEl, { preferredFontFormat: "woff2" }); } catch (e) { value = ""; }
+    try {
+      value = await Promise.race([
+        lib.getFontEmbedCSS(rootEl, { preferredFontFormat: "woff2" }),
+        new Promise(resolve => setTimeout(() => resolve(""), 2000)),
+      ]);
+    } catch (e) { value = ""; }
     fontEmbed = { css, value };
   }
   const canvas = await lib.toCanvas(rootEl, {
@@ -975,6 +991,7 @@ async function captureStage(req) {
     pixelRatio: 1,
     skipAutoScale: true,
     fontEmbedCSS: fontEmbed.value,
+    skipFonts: !fontEmbed.value,
     includeQueryParams: true,
     // the stage is scaled by the parent for display — the snapshot wants
     // the unscaled 1280×720 layout

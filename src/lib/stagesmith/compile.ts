@@ -308,12 +308,12 @@ function resolveInMap(base: string, files: Record<string, string>): string | nul
     `${base}/index.jsx`,
     `${base}/index.js`,
   ];
-  for (const t of tries) if (files[t] !== undefined) return t;
+  for (const t of tries) if (Object.hasOwn(files, t)) return t;
   return null;
 }
 
 /**
- * Compile an entry file from an in-memory file map (no disk access at all —
+ * Compile an entry file from a file index with optional lazy loading (also
  * works on read-only/serverless deployments). Internal imports are INLINED
  * into the bundle; bare allow-list imports stay external and are resolved by
  * the runtime import map, so the result is a single self-contained module.
@@ -321,6 +321,7 @@ function resolveInMap(base: string, files: Record<string, string>): string | nul
 export async function compileVirtual(
   files: Record<string, string>,
   entry: string,
+  load: (path: string) => Promise<string> = async (path) => files[path],
 ): Promise<VirtualCompileResult> {
   const errOut = (error: string): VirtualCompileResult => ({
     ok: false,
@@ -330,10 +331,11 @@ export async function compileVirtual(
     ver: "err",
     deps: entry ? [entry] : [],
   });
-  if (!entry || files[entry] === undefined) {
+  if (!entry || !Object.hasOwn(files, entry)) {
     return errOut(`Entry file not found: ${entry || "(none)"}`);
   }
 
+  let entrySource = "";
   const deps = new Set<string>([entry]);
   const virtual: esbuild.Plugin = {
     name: "stagesmith-virtual",
@@ -367,7 +369,7 @@ export async function compileVirtual(
         }
         return { path: resolved, namespace: "ss-virtual" };
       });
-      build.onLoad({ filter: /.*/, namespace: "ss-virtual" }, (args) => {
+      build.onLoad({ filter: /.*/, namespace: "ss-virtual" }, async (args) => {
         deps.add(args.path);
         const ext = path.posix.extname(args.path);
         if (IMAGE_EXT.includes(ext)) {
@@ -379,7 +381,9 @@ export async function compileVirtual(
         }
         if (ext === ".css") return { contents: "export default {}", loader: "js" };
         const loader = (ext.replace(/^\./, "") || "js") as "tsx" | "ts" | "jsx" | "js";
-        return { contents: files[args.path] ?? "", loader: TEXT_EXT.has(ext) ? loader : "js" };
+        const contents = await load(args.path);
+        if (args.path === entry) entrySource = contents;
+        return { contents, loader: TEXT_EXT.has(ext) ? loader : "js" };
       });
     },
   };
@@ -401,7 +405,7 @@ export async function compileVirtual(
     return {
       ok: true,
       js,
-      steps: detectSteps(files[entry]),
+      steps: detectSteps(entrySource),
       ver: await sha(js),
       deps: [...deps],
     };

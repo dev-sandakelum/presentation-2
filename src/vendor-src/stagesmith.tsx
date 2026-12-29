@@ -21,6 +21,7 @@ import React, {
 export interface StageRuntimeState {
   step: number;
   staticMode: boolean;
+  pauseEffects: boolean;
   mode: "dark" | "light";
   assetBase: string;
   /** deck asset URL — never base64, always a path inside the deck (plan §9) */
@@ -35,6 +36,7 @@ let listeners = new Set<() => void>();
 let state: StageRuntimeState = {
   step: 0,
   staticMode: false,
+  pauseEffects: false,
   mode: "dark",
   assetBase: "",
   assetMap: null,
@@ -420,7 +422,7 @@ export function Aurora({
   opacity = 0.55,
   speed = 26,
 }: { colors?: [string, string, string]; opacity?: number; speed?: number }) {
-  const stat = useStatic();
+  const stat = useRuntime(s => s.staticMode || s.pauseEffects);
   const [c1, c2, c3] = colors ?? ["#4f46e5", "#0ea5e9", "#22d3ee"];
   return (
     <div style={{ ...FX_LAYER, opacity }}>
@@ -473,7 +475,7 @@ export function CursorGlow({
   radius = 300,
   color = "rgba(255,255,255,.08)",
 }: { radius?: number; color?: string }) {
-  const stat = useStatic();
+  const stat = useRuntime(s => s.staticMode || s.pauseEffects);
   const [pos, setPos] = useState({ x: 640, y: 360 });
   useEffect(() => {
     if (stat) return;
@@ -500,7 +502,7 @@ export function NeuralNet({
   linkDist = 170,
 }: { nodes?: number; color?: string; line?: string; speed?: number; linkDist?: number }) {
   const ref = useRef<HTMLCanvasElement | null>(null);
-  const stat = useStatic();
+  const stat = useRuntime(s => s.staticMode || s.pauseEffects);
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
